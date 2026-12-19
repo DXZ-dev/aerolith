@@ -103,6 +103,11 @@ fn classify(line: &str) -> Line {
 
     let mut parts = line.split_whitespace();
     let first = parts.next().unwrap_or("");
+    // Scoped IPv6 addresses (`fe80::1%lo0`) are valid hosts-file syntax but never a block.
+    let scoped_v6 = first.split_once('%').is_some_and(|(a, _)| a.parse::<std::net::Ipv6Addr>().is_ok());
+    if scoped_v6 {
+        return Line::Unsupported;
+    }
     if HOSTS_SINKS.contains(&first) || first.parse::<std::net::IpAddr>().is_ok() {
         // hosts format: one or more names after the address
         let names: Vec<&str> = parts.collect();
@@ -201,6 +206,15 @@ mod tests {
         assert_eq!(r.unsupported, 3);
         assert_eq!(r.malformed, 1);
         assert_eq!(r.comments_or_blank, 2);
+    }
+
+    #[test]
+    fn stevenblack_header_lines() {
+        let (rules, r) = parse_list(
+            "127.0.0.1 localhost\n::1 ip6-localhost\nfe80::1%lo0 localhost\nff02::1 ip6-allnodes\n0.0.0.0 0.0.0.0\n0.0.0.0 ad.test\n",
+        );
+        assert_eq!(rules.len(), 1);
+        assert_eq!((r.malformed, r.unsupported), (0, 2));
     }
 
     #[test]
