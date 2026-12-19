@@ -18,8 +18,12 @@ From a local archive (e.g. built with `scripts/package-linux.sh`):
 
 ## First steps
 1. Set the administrator password: `sudo -u aerolith /opt/aerolith/bin/aerolithd --config /etc/aerolith/aerolith.toml set-admin-password`
-2. Open the web interface. It listens on `127.0.0.1:8053` only (no TLS yet). From your PC:
-   `ssh -L 8053:127.0.0.1:8053 user@server`, then browse to http://127.0.0.1:8053/
+2. Open the web interface. By default it listens on `127.0.0.1:8053` (SSH tunnel:
+   `ssh -L 8053:127.0.0.1:8053 user@server`). To open it from your LAN, install with
+   `--web-listen 192.168.1.10:8053`, or set in `[api]`: `listen = "192.168.1.10:8053"` and
+   `tls = "self_signed"`, then `sudo systemctl restart aerolith` and browse to https://192.168.1.10:8053/
+   (http:// is redirected). The certificate is self-signed: the browser warns once; accept it.
+   Only private-network clients can connect.
 3. Serve your LAN: add the server's LAN address to `[dns] listen` (e.g. `"192.168.1.10:53"`), then
    `sudo systemctl restart aerolith`, and point your router's DHCP DNS (or single devices) at it.
    On Ubuntu, `systemd-resolved` uses 127.0.0.53:53 — that does not conflict with a LAN address.

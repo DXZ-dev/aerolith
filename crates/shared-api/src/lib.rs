@@ -154,7 +154,7 @@ mod tests {
             resolver: r,
             storage: storage.clone(),
             started: Instant::now(),
-            auth: Arc::new(auth::Auth::new(require_auth, 1)),
+            auth: Arc::new(auth::Auth::new(require_auth, 1, false)),
         };
         (router(state), storage)
     }

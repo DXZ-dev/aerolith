@@ -22,7 +22,7 @@ logs in, reconfigures, upgrades, rejects a tampered archive and purges.
 ## Not done / known limitations
 - Release v0.1.0 exists as a **draft** (release.yml green: tests, x86_64 + aarch64 packages, SHA256SUMS).
   Publishing it is the owner's decision; until then `install.sh` without `--archive` finds no release.
-- No TLS → web UI only via loopback / SSH tunnel. No signature verification of releases (checksums only).
+- TLS is self-signed or admin-provided (no ACME). No signature verification of releases (checksums only).
 - Blocklists only from local files (no download/scheduling/versions); no DoH/DoT; no resolver benchmarking.
 - Not started: device discovery, Windows app, adaptive network, shaping, diagnostics, Update Center UI.
 - Scoped IPv6 hosts lines (`fe80::1%lo0`) were counted as malformed; fixed after v0.1.0 (counted as unsupported).
@@ -39,7 +39,6 @@ logs in, reconfigures, upgrades, rejects a tampered archive and purges.
 
 ## Exact next task
 1. Owner feedback from testing on the VM; decide whether to publish the v0.1.0 release.
-2. TLS for the web UI (self-signed by default, custom cert option) so it can listen on the LAN.
 3. Blocklist manager: download from URL with validation, last-known-good versions, scheduled updates.
 4. Resolver benchmarking + weighted selection with hysteresis (DNS Intelligence).
 5. Device discovery (DHCP leases, ARP/ND) → Device Manager screen.

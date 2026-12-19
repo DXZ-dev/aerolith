@@ -2,6 +2,18 @@
 Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
+
+## [0.1.1] - 2026-12-19
+### Added
+- HTTPS for the web interface: `api.tls = "self_signed"` (certificate generated once) or `"custom"`.
+  Plain `http://` requests on the same port are redirected to `https://`.
+- The web interface can listen on a LAN address (requires TLS and login); only private-network
+  clients are accepted unless `api.allow_public_clients = true`.
+- `install.sh --web-listen ADDR`.
+### Fixed
+- Scoped IPv6 hosts lines (`fe80::1%lo0`) are counted as unsupported, not malformed.
+
+## [0.1.0] - 2026-12-19
 ### Added
 - Repository foundation, documentation and CI workflow.
 - Core: typed configuration, SQLite storage with migrations, change journal, logging.

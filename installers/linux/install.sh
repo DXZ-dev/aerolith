@@ -15,6 +15,7 @@ VERSION="latest"
 ARCHIVE=""
 SHA256=""
 DNS_LISTEN=()
+WEB_LISTEN=""
 ASSUME_YES=0
 NO_START=0
 FORCE_UNSUPPORTED=0
@@ -41,6 +42,8 @@ Options:
   --archive FILE       install from a local release archive instead of downloading
   --sha256 HEX         expected SHA-256 of --archive (else FILE.sha256 / SHA256SUMS beside it)
   --dns-listen ADDR    DNS listen address for a NEW configuration (repeatable), e.g. 192.168.1.10:53
+  --web-listen ADDR    serve the web interface on the LAN over HTTPS (self-signed certificate) for a
+                       NEW configuration, e.g. 192.168.1.10:8053 (default: 127.0.0.1:8053, plain HTTP)
   --no-start           install but do not start the service
   --yes                do not ask for confirmation
   --force-unsupported  continue on an untested distribution
@@ -54,6 +57,7 @@ while [[ $# -gt 0 ]]; do
     --archive) ARCHIVE="${2:?}"; shift 2 ;;
     --sha256) SHA256="${2:?}"; shift 2 ;;
     --dns-listen) DNS_LISTEN+=("${2:?}"); shift 2 ;;
+    --web-listen) WEB_LISTEN="${2:?}"; shift 2 ;;
     --no-start) NO_START=1; shift ;;
     --yes|-y) ASSUME_YES=1; shift ;;
     --force-unsupported) FORCE_UNSUPPORTED=1; shift ;;
@@ -68,6 +72,9 @@ done
 for a in "${DNS_LISTEN[@]}"; do
   [[ "$a" =~ ^([0-9.]+|\[[0-9a-fA-F:]+\]):[0-9]+$ ]] || die "invalid --dns-listen address: $a"
 done
+if [[ -n "$WEB_LISTEN" ]]; then
+  [[ "$WEB_LISTEN" =~ ^([0-9.]+|\[[0-9a-fA-F:]+\]):[0-9]+$ ]] || die "invalid --web-listen address: $WEB_LISTEN"
+fi
 
 # --- 1-3. operating system, distribution, architecture --------------------------------------
 [[ "$(uname -s)" == Linux ]] || die "AEROLITH Server requires Linux"
@@ -222,8 +229,11 @@ if [[ ! -f "$CONF" ]]; then
     sed -i "0,/^listen = \[.*\]/s//listen = $list/" "$CONF"
   fi
   say "Wrote default configuration $CONF"
-elif [[ ${#DNS_LISTEN[@]} -gt 0 ]]; then
-  warn "--dns-listen ignored: $CONF already exists (edit it manually)"
+  if [[ -n "$WEB_LISTEN" ]]; then
+    sed -i "s|^listen = \"127.0.0.1:8053\"|listen = \"$WEB_LISTEN\"|; s|^tls = \"off\"|tls = \"self_signed\"|" "$CONF"
+  fi
+elif [[ ${#DNS_LISTEN[@]} -gt 0 || -n "$WEB_LISTEN" ]]; then
+  warn "--dns-listen/--web-listen ignored: $CONF already exists (edit it manually)"
 fi
 
 # --- 11. validate configuration ---------------------------------------------------------------
@@ -245,10 +255,15 @@ fi
 # --- 13-14. start and health check ------------------------------------------------------------
 api_listen="$(awk '/^\[api\]/{s=1;next} /^\[/{s=0} s && /^listen *=/{gsub(/[" ]/,"",$0); split($0,a,"="); print a[2]; exit}' "$CONF")"
 api_listen="${api_listen:-127.0.0.1:8053}"
+api_tls="$(awk '/^\[api\]/{s=1;next} /^\[/{s=0} s && /^tls *=/{gsub(/[" ]/,"",$0); split($0,a,"="); print a[2]; exit}' "$CONF")"
+scheme=http; curl_tls=()
+if [[ -n "$api_tls" && "$api_tls" != off ]]; then scheme=https; curl_tls=(-k); fi
+# A wildcard listen address is reachable through loopback for the health check.
+check_host="${api_listen/0.0.0.0/127.0.0.1}"; check_host="${check_host/\[::\]/[::1]}"
 systemctl restart aerolith
 healthy=0
 for _ in $(seq 1 20); do
-  if curl -fsS --max-time 2 "http://$api_listen/api/v1/health" -o "$TMP/health.json" 2>/dev/null; then healthy=1; break; fi
+  if curl -fsS "${curl_tls[@]}" --max-time 2 "$scheme://$check_host/api/v1/health" -o "$TMP/health.json" 2>/dev/null; then healthy=1; break; fi
   sleep 1
 done
 if [[ $healthy -ne 1 ]]; then
@@ -269,7 +284,7 @@ AEROLITH Server $NEW_VERSION is installed.
   Status:      systemctl status aerolith
   Logs:        journalctl -u aerolith -f
   Config:      $CONF   (validate: sudo -u $SVC_USER $PREFIX/bin/aerolithd --config $CONF --check-config)
-  Web UI/API:  http://$api_listen/   (from another PC: ssh -L 8053:$api_listen user@this-server)
+  Web UI/API:  $scheme://$api_listen/$([[ $scheme == https ]] && echo "   (self-signed certificate: accept the browser warning once)" || echo "   (from another PC: ssh -L 8053:$api_listen user@this-server)")
   Update:      sudo $PREFIX/share/update.sh
   Uninstall:   sudo $PREFIX/share/uninstall.sh [--purge]
 

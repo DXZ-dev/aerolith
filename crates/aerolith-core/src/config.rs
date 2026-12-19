@@ -150,6 +150,14 @@ pub struct ApiConfig {
     pub require_auth: bool,
     /// Session lifetime in hours.
     pub session_hours: u32,
+    /// HTTPS for the web interface and API. Required for any non-loopback `listen` address.
+    pub tls: TlsMode,
+    /// Certificate and key (PEM) for `tls = "custom"`.
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    /// Accept connections from public (non-private) IP addresses. Off: only loopback, RFC 1918,
+    /// CGNAT, link-local and IPv6 ULA clients may connect.
+    pub allow_public_clients: bool,
 }
 impl Default for ApiConfig {
     fn default() -> Self {
@@ -158,8 +166,24 @@ impl Default for ApiConfig {
             listen: "127.0.0.1:8053".parse().unwrap(),
             require_auth: true,
             session_hours: 12,
+            tls: TlsMode::Off,
+            tls_cert: None,
+            tls_key: None,
+            allow_public_clients: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TlsMode {
+    /// Plain HTTP; only allowed on loopback addresses.
+    #[default]
+    Off,
+    /// Generate (once) and use a self-signed certificate stored in the data directory.
+    SelfSigned,
+    /// Use `tls_cert` / `tls_key`.
+    Custom,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -242,8 +266,16 @@ impl Config {
         if self.updates.github_owner.is_empty() != self.updates.github_repo.is_empty() {
             return bad("updates.github_owner and updates.github_repo must be set together");
         }
-        if !self.api.listen.ip().is_loopback() {
-            tracing::warn!(addr = %self.api.listen, "management API bound to a non-loopback address; authentication/TLS are required before exposing it");
+        if self.api.enabled && !self.api.listen.ip().is_loopback() {
+            if self.api.tls == TlsMode::Off {
+                return bad("api.listen is not a loopback address: set api.tls = \"self_signed\" or \"custom\" so passwords never travel unencrypted");
+            }
+            if !self.api.require_auth {
+                return bad("api.require_auth must be true when api.listen is not a loopback address");
+            }
+        }
+        if self.api.tls == TlsMode::Custom && (self.api.tls_cert.is_none() || self.api.tls_key.is_none()) {
+            return bad("api.tls = \"custom\" needs api.tls_cert and api.tls_key");
         }
         Ok(())
     }
@@ -270,6 +302,14 @@ mod tests {
         let cfg = Config::from_toml_str(include_str!("../../../installers/linux/aerolith.toml")).unwrap();
         assert!(cfg.api.listen.ip().is_loopback());
         assert_eq!(cfg.storage.data_dir, std::path::PathBuf::from("/var/lib/aerolith"));
+    }
+
+    #[test]
+    fn lan_api_requires_tls_and_auth() {
+        assert!(Config::from_toml_str("[api]\nlisten = \"0.0.0.0:8053\"\n").is_err());
+        assert!(Config::from_toml_str("[api]\nlisten = \"0.0.0.0:8053\"\ntls = \"self_signed\"\nrequire_auth = false\n").is_err());
+        assert!(Config::from_toml_str("[api]\nlisten = \"0.0.0.0:8053\"\ntls = \"self_signed\"\n").is_ok());
+        assert!(Config::from_toml_str("[api]\ntls = \"custom\"\n").is_err());
     }
 
     #[test]

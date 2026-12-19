@@ -46,15 +46,18 @@ struct Session {
 
 pub struct Auth {
     required: bool,
+    /// Add the `Secure` cookie attribute (when served over HTTPS).
+    secure_cookie: bool,
     ttl: Duration,
     sessions: Mutex<HashMap<String, Session>>,
     failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
 }
 
 impl Auth {
-    pub fn new(required: bool, session_hours: u32) -> Self {
+    pub fn new(required: bool, session_hours: u32, secure_cookie: bool) -> Self {
         Self {
             required,
+            secure_cookie,
             ttl: Duration::from_secs(session_hours as u64 * 3600),
             sessions: Mutex::default(),
             failures: Mutex::default(),
@@ -209,8 +212,9 @@ pub async fn login(State(s): State<AppState>, req: Request) -> Response {
     }
     let token = s.auth.new_session();
     tracing::info!(%ip, "administrator logged in");
+    let secure = if s.auth.secure_cookie { "; Secure" } else { "" };
     let cookie = format!(
-        "{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
+        "{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{secure}",
         s.auth.ttl.as_secs()
     );
     let mut res = Json(json!({ "ok": true, "token": token })).into_response();

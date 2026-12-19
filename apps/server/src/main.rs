@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod tls;
 mod web;
 
 #[derive(Parser)]
@@ -107,13 +108,6 @@ async fn main() -> Result<()> {
     logging::init(&cfg.logging);
     tracing::info!(version = aerolith_core::VERSION, "starting aerolithd");
 
-    // TLS is not implemented yet: never expose the API (and its login) beyond loopback in clear text.
-    if cfg.api.enabled && !cfg.api.listen.ip().is_loopback() {
-        bail!(
-            "api.listen = {} is not a loopback address; remote management requires TLS, which is not implemented yet (use an SSH tunnel)",
-            cfg.api.listen
-        );
-    }
     if !cfg.api.require_auth {
         tracing::warn!("api.require_auth = false: the web interface and API are usable without logging in");
     }
@@ -125,19 +119,40 @@ async fn main() -> Result<()> {
         .context("binding DNS listeners")?;
 
     let api_task = if cfg.api.enabled {
-        let app = shared_api::router(shared_api::AppState {
+        let tls_files = tls::prepare(&cfg.api, &cfg.storage.data_dir).context("preparing TLS")?;
+        let mut app = shared_api::router(shared_api::AppState {
             resolver: resolver.clone(),
             storage: storage.clone(),
             started: Instant::now(),
-            auth: Arc::new(shared_api::auth::Auth::new(cfg.api.require_auth, cfg.api.session_hours)),
+            auth: Arc::new(shared_api::auth::Auth::new(
+                cfg.api.require_auth,
+                cfg.api.session_hours,
+                tls_files.is_some(),
+            )),
         })
-        .merge(web::routes())
-        .layer(axum::middleware::from_fn(web::security_headers));
-        let listener = tokio::net::TcpListener::bind(cfg.api.listen).await.context("binding API")?;
-        tracing::info!(addr = %cfg.api.listen, "web interface and API listening");
-        Some(tokio::spawn(async move {
-            axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await
-        }))
+        .merge(web::routes());
+        if !cfg.api.allow_public_clients {
+            app = app.layer(axum::middleware::from_fn(web::private_clients_only));
+        }
+        let app = app.layer(axum::middleware::from_fn(web::security_headers));
+        let svc = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+        let addr = cfg.api.listen;
+        Some(match tls_files {
+            Some(f) => {
+                let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+                let rc = axum_server::tls_rustls::RustlsConfig::from_pem_file(&f.cert, &f.key)
+                    .await
+                    .with_context(|| format!("loading TLS certificate {}", f.cert.display()))?;
+                tracing::info!(url = %format!("https://{addr}/"), "web interface and API listening (TLS)");
+                let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(rc).acceptor(tls::HttpsRedirect);
+                tokio::spawn(async move { axum_server::bind(addr).acceptor(acceptor).serve(svc).await })
+            }
+            None => {
+                let listener = tokio::net::TcpListener::bind(addr).await.context("binding API")?;
+                tracing::info!(url = %format!("http://{addr}/"), "web interface and API listening");
+                tokio::spawn(async move { axum::serve(listener, svc).await })
+            }
+        })
     } else {
         None
     };

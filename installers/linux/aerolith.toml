@@ -40,9 +40,15 @@ deny = []
 
 [api]
 enabled = true
-# Web interface + API. Loopback only until remote authentication and TLS are available.
-# From another computer use an SSH tunnel:  ssh -L 8053:127.0.0.1:8053 user@server
+# Web interface + API. Loopback by default (use an SSH tunnel: ssh -L 8053:127.0.0.1:8053 user@server).
+# To open it from your LAN, listen on this machine's LAN address and enable TLS, e.g.:
+#   listen = "192.168.1.10:8053"
+#   tls = "self_signed"      # certificate generated once in /var/lib/aerolith/tls; or "custom" + tls_cert/tls_key
+# Plain http:// requests on the same port are redirected to https://.
 listen = "127.0.0.1:8053"
+tls = "off"
+# Only clients from private networks (192.168.x, 10.x, 172.16-31.x, fd00::/8...) may connect.
+allow_public_clients = false
 # Login is required. Set the password with:
 #   sudo -u aerolith /opt/aerolith/bin/aerolithd --config /etc/aerolith/aerolith.toml set-admin-password
 require_auth = true
