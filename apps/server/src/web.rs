@@ -62,6 +62,8 @@ mod tests {
     #[test]
     fn ui_references_only_local_assets() {
         for f in [super::INDEX, super::APP_JS, super::APP_CSS] {
+            // The SVG namespace is an identifier, not a request.
+            let f = f.replace("\"http://www.w3.org/2000/svg\"", "");
             assert!(
                 !f.contains("http://") && !f.contains("https://"),
                 "web UI must not load external resources"

@@ -3,6 +3,18 @@ Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-19
+### Added
+- First-run setup assistant in the web interface: welcome, administrator password (authorised by a
+  one-time setup code that the installer prints and the service stores in `data_dir/setup-code`),
+  how to point devices at the server, done. The command-line `set-admin-password` still works.
+- `GET /api/v1/system`: installation facts for the dashboard (listen addresses, TLS, filter state).
+- Redesigned web interface following the AEROLITH Figma design (dashboard, DNS Intelligence,
+  protection, blocklists, cache, activity log), still showing only measured data.
+### Fixed
+- Logging in over HTTPS failed with "cross-origin request rejected": browsers use HTTP/2, which
+  sends no `Host` header, so the origin check now also reads the request authority.
+
 ## [0.1.1] - 2026-12-19
 ### Added
 - HTTPS for the web interface: `api.tls = "self_signed"` (certificate generated once) or `"custom"`.

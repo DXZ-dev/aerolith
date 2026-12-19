@@ -53,6 +53,8 @@ fn set_admin_password(cfg: &Config) -> Result<()> {
     let storage = Storage::open(&cfg.storage.data_dir.join("aerolith.db")).context("opening database")?;
     let had = storage.admin_hash()?.is_some();
     storage.set_admin_hash(&phc, aerolith_core::journal::now_unix())?;
+    // First-run setup from the browser is no longer needed.
+    let _ = std::fs::remove_file(cfg.storage.data_dir.join("setup-code"));
     storage.record_change(
         aerolith_core::journal::NewChange {
             component: "auth",
@@ -120,15 +122,43 @@ async fn main() -> Result<()> {
 
     let api_task = if cfg.api.enabled {
         let tls_files = tls::prepare(&cfg.api, &cfg.storage.data_dir).context("preparing TLS")?;
+        let auth = Arc::new(shared_api::auth::Auth::new(
+            cfg.api.require_auth,
+            cfg.api.session_hours,
+            tls_files.is_some(),
+        ));
+        if cfg.api.require_auth && storage.admin_hash()?.is_none() {
+            let code = shared_api::auth::generate_setup_code();
+            let file = cfg.storage.data_dir.join("setup-code");
+            tls::write_private(&file, format!("{code}\n").as_bytes()).context("writing setup code")?;
+            tracing::warn!(
+                setup_code = %code,
+                file = %file.display(),
+                "no administrator password yet: open the web interface and enter this one-time setup code"
+            );
+            auth.open_setup(code, Some(file));
+        }
+        let info = serde_json::json!({
+            "version": aerolith_core::VERSION,
+            "hostname": std::fs::read_to_string("/etc/hostname").map(|h| h.trim().to_string()).ok(),
+            "dns_listen": cfg.dns.listen,
+            "web_listen": cfg.api.listen,
+            "tls": cfg.api.tls,
+            "require_auth": cfg.api.require_auth,
+            "filter_enabled": cfg.filter.enabled,
+            "cache_profile": cfg.cache.profile,
+            "block_mode": cfg.dns.block_mode,
+            "query_log": cfg.logging.query_log,
+            "upstream_timeout_ms": cfg.dns.upstream_timeout_ms,
+            "failure_threshold": cfg.dns.failure_threshold,
+            "recovery_secs": cfg.dns.recovery_secs,
+        });
         let mut app = shared_api::router(shared_api::AppState {
             resolver: resolver.clone(),
             storage: storage.clone(),
             started: Instant::now(),
-            auth: Arc::new(shared_api::auth::Auth::new(
-                cfg.api.require_auth,
-                cfg.api.session_hours,
-                tls_files.is_some(),
-            )),
+            auth,
+            info: Arc::new(info),
         })
         .merge(web::routes());
         if !cfg.api.allow_public_clients {

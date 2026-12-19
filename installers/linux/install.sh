@@ -274,12 +274,21 @@ fi
 say "Service is running and healthy: $(cat "$TMP/health.json")"
 
 # --- 15. instructions -------------------------------------------------------------------------
+setup_msg() {
+  local f=/var/lib/aerolith/setup-code
+  for _ in 1 2 3 4 5; do [[ -s $f ]] && break; sleep 1; done
+  if [[ -s $f ]]; then
+    printf '  Finish setup in your browser:  %s://%s/\n' "$scheme" "$api_listen"
+    printf '  One-time setup code:           %s\n' "$(cat "$f")"
+    printf '  (also readable later with: sudo cat %s)\n' "$f"
+  else
+    printf '  Administrator password: already set (change it with: sudo -u %s %s/bin/aerolithd --config %s set-admin-password)\n' "$SVC_USER" "$PREFIX" "$CONF"
+  fi
+}
 cat <<EOF
 
 AEROLITH Server $NEW_VERSION is installed.
-
-  Set the administrator password for the web interface (required once):
-               sudo -u $SVC_USER $PREFIX/bin/aerolithd --config $CONF set-admin-password
+$(setup_msg)
 
   Status:      systemctl status aerolith
   Logs:        journalctl -u aerolith -f

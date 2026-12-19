@@ -48,8 +48,14 @@ jobs:
         run: |
           set -eux
           curl -s http://127.0.0.1:8053/api/v1/dns/stats | grep setup_required
+          curl -fsS http://127.0.0.1:8053/api/v1/auth/status | grep '"setup_open":true'
+          code=$(sudo cat /var/lib/aerolith/setup-code)
           openssl rand -hex 16 > /tmp/pw
-          sudo -u aerolith /opt/aerolith/bin/aerolithd --config /etc/aerolith/aerolith.toml set-admin-password < /tmp/pw
+          # wrong code is refused, the right one creates the password and logs in
+          jq -n --arg p "$(cat /tmp/pw)" '{code:"AAAA-AAAA-AAAA-AAAA",password:$p}' | curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application/json' --data-binary @- http://127.0.0.1:8053/api/v1/auth/setup | grep -x 401
+          jq -n --arg c "$code" --arg p "$(cat /tmp/pw)" '{code:$c,password:$p}' | curl -fsS -H 'content-type: application/json' --data-binary @- http://127.0.0.1:8053/api/v1/auth/setup
+          test ! -e /var/lib/aerolith/setup-code
+          jq -n --arg c "$code" --arg p "$(cat /tmp/pw)" '{code:$c,password:$p}' | curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application/json' --data-binary @- http://127.0.0.1:8053/api/v1/auth/setup | grep -x 409
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8053/api/v1/dns/stats)" = 401
           jq -n --arg p "$(cat /tmp/pw)" '{password:$p}' | curl -fsS -c /tmp/jar -H 'content-type: application/json' --data-binary @- http://127.0.0.1:8053/api/v1/auth/login
           curl -fsS -b /tmp/jar http://127.0.0.1:8053/api/v1/dns/stats | grep '"queries":[1-9]'
@@ -75,6 +81,9 @@ jobs:
           echo | openssl s_client -connect "$ip:8053" 2>/dev/null | openssl x509 -noout -ext subjectAltName | grep "$ip"
           test "$(sudo stat -c %a /var/lib/aerolith/tls/key.pem)" = 600
           jq -n --arg p "$(cat /tmp/pw)" '{password:$p}' | curl -fsSk -D - -o /dev/null -H 'content-type: application/json' --data-binary @- "https://$ip:8053/api/v1/auth/login" | grep -i 'set-cookie:.*Secure'
+          # browsers use HTTP/2 over TLS and send Origin: login must still pass the origin check
+          jq -n --arg p "$(cat /tmp/pw)" '{password:$p}' | curl -fsSk --http2 -H "Origin: https://$ip:8053" -H 'content-type: application/json' --data-binary @- "https://$ip:8053/api/v1/auth/login" | grep '"ok":true'
+          jq -n --arg p "$(cat /tmp/pw)" '{password:$p}' | curl -sk --http2 -o /dev/null -w '%{http_code}' -H "Origin: https://evil.example" -H 'content-type: application/json' --data-binary @- "https://$ip:8053/api/v1/auth/login" | grep -x 403
       - name: Upgrade in place keeps configuration
         run: |
           set -eux

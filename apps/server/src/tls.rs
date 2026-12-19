@@ -63,7 +63,7 @@ fn generate(dir: &Path, files: &TlsFiles, listen: IpAddr) -> Result<()> {
     Ok(())
 }
 
-fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     #[cfg(unix)]
     {
         use std::io::Write;

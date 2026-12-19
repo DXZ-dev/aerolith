@@ -24,6 +24,8 @@ pub struct AppState {
     pub storage: Storage,
     pub started: Instant,
     pub auth: Arc<auth::Auth>,
+    /// Static facts about this installation (listen addresses, TLS, hostname), set at startup.
+    pub info: Arc<serde_json::Value>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -36,9 +38,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/filter/summary", get(filter_summary))
         .route("/api/v1/filter/explain", get(filter_explain))
         .route("/api/v1/journal", get(journal))
+        .route("/api/v1/system", get(system))
         .route("/api/v1/auth/status", get(auth::status))
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/logout", post(auth::logout))
+        .route("/api/v1/auth/setup", post(auth::setup))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), auth::guard))
         .with_state(state)
 }
@@ -126,6 +130,17 @@ async fn filter_explain(State(s): State<AppState>, Query(q): Query<ExplainQ>) ->
     Ok(Json(json!({ "domain": d, "result": s.resolver.filter().decide(&d) })))
 }
 
+async fn system(State(s): State<AppState>) -> Json<serde_json::Value> {
+    let f = s.resolver.filter();
+    let mut v = (*s.info).clone();
+    if let Some(o) = v.as_object_mut() {
+        o.insert("blocked_domains".into(), json!(f.blocked_domains()));
+        o.insert("lists".into(), json!(f.lists().len()));
+        o.insert("cache_enabled".into(), json!(s.resolver.cache_stats().is_some()));
+    }
+    Json(v)
+}
+
 #[derive(Deserialize)]
 struct JournalQ {
     limit: Option<u32>,
@@ -146,17 +161,24 @@ mod tests {
     use tower::ServiceExt;
 
     fn app_with(require_auth: bool) -> (Router, Storage) {
+        let (r, s, _) = app_with_auth(require_auth);
+        (r, s)
+    }
+
+    fn app_with_auth(require_auth: bool) -> (Router, Storage, Arc<auth::Auth>) {
         let mut fb = filter_engine::FilterBuilder::new();
         fb.add_list("L", "0.0.0.0 ads.test\n");
         let r = Arc::new(Resolver::new(&Config::default(), fb.build()));
         let storage = Storage::open_in_memory().unwrap();
+        let a = Arc::new(auth::Auth::new(require_auth, 1, false));
         let state = AppState {
             resolver: r,
             storage: storage.clone(),
             started: Instant::now(),
-            auth: Arc::new(auth::Auth::new(require_auth, 1, false)),
+            auth: a.clone(),
+            info: Arc::new(json!({})),
         };
-        (router(state), storage)
+        (router(state), storage, a)
     }
 
     fn app() -> Router {
@@ -230,6 +252,35 @@ mod tests {
             .set_admin_hash(&auth::hash_password("another long secret").unwrap(), i64::MAX)
             .unwrap();
         assert_eq!(send(&app, authed("/api/v1/dns/stats", "GET")).await.0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn first_run_setup_with_code() {
+        let (app, storage, a) = app_with_auth(true);
+        let setup = |code: &str, pw: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/setup")
+                .body(Body::from(serde_json::to_vec(&json!({ "code": code, "password": pw })).unwrap()))
+                .unwrap()
+        };
+        // Closed until the service opens it.
+        assert_eq!(send(&app, setup("x", "long enough pw")).await.0, StatusCode::FORBIDDEN);
+        let code = auth::generate_setup_code();
+        assert_eq!(code.len(), 19);
+        a.open_setup(code.clone(), None);
+        assert_eq!(
+            send(&app, setup("AAAA-BBBB-CCCC-DDDD", "long enough pw")).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(send(&app, setup(&code, "short")).await.0, StatusCode::BAD_REQUEST);
+        // Code is accepted case-insensitively and without dashes.
+        let (st, headers, _) = send(&app, setup(&code.replace('-', "").to_lowercase(), "long enough pw")).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(headers.contains_key(axum::http::header::SET_COOKIE));
+        assert!(storage.admin_hash().unwrap().is_some());
+        assert_eq!(send(&app, setup(&code, "another long pw")).await.0, StatusCode::CONFLICT);
+        assert_eq!(send(&app, login_req("long enough pw")).await.0, StatusCode::OK);
     }
 
     #[tokio::test]
