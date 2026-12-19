@@ -17,7 +17,7 @@ Phases 0–1 done; phase 2/3 partially done. **Priority: Linux Server + web UI (
 Totals: 30 tests passing; `cargo clippy -D warnings` and `cargo fmt --check` clean (Windows, Rust 1.100.1).
 
 ## Not yet done / known limitations
-- CI workflow written but never executed (no GitHub repo yet).
+- Repo public at https://github.com/DXZ-dev/aerolith; first CI run pending review.
 - Never built/tested on Linux yet.
 - Not started: DoH/DoT/DoQ, resolver benchmarking + weighted selection, remote list download/versioning,
   web UI, auth/TLS, systemd/install scripts, device discovery, Windows app, adaptive network, shaping,

@@ -47,6 +47,6 @@ query_log = false
 
 [updates]
 # Set both to the official repository to enable the Update Center.
-github_owner = ""
-github_repo = ""
+github_owner = "DXZ-dev"
+github_repo = "aerolith"
 auto_check = false

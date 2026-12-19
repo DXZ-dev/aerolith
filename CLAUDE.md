@@ -20,5 +20,6 @@ Linux Server (Debian/Ubuntu) with web admin UI, install.sh and systemd first. Wi
 - API is unauthenticated today → the daemon refuses non-loopback `api.listen`. Keep it that way until auth+TLS land.
 - Tests run against real loopback sockets (see `crates/dns-engine/tests/pipeline.rs`), never against public DNS.
 - Small targeted edits; one module at a time; update DEVELOPMENT_STATUS.md + CHANGELOG.md per milestone.
-- GitHub: account `DXZ-dev` is logged in via `gh`. Do not create/push the repo without the owner's go-ahead
-  (visibility not yet decided). Owner/repo stay configurable in `[updates]`.
+- GitHub: public repo https://github.com/DXZ-dev/aerolith (created 2026-12-19). Commit as
+  `DXZ-dev <225771718+DXZ-dev@users.noreply.github.com>` (repo-local config) — never the owner's personal email.
+  Owner/repo stay configurable in `[updates]`; never hardcode them in code. Releases only from green CI.
