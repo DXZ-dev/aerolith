@@ -1,0 +1,52 @@
+# AEROLITH example configuration. Unknown keys are rejected.
+
+[dns]
+# Development default avoids needing privileges for port 53.
+listen = ["127.0.0.1:15353"]
+upstream_timeout_ms = 2000
+failure_threshold = 3
+recovery_secs = 30
+block_mode = "null_ip"   # or "nxdomain"
+block_ttl = 60
+
+[[dns.upstreams]]
+name = "Cloudflare"
+address = "1.1.1.1:53"
+protocol = "udp"
+
+[[dns.upstreams]]
+name = "Quad9"
+address = "9.9.9.9:53"
+protocol = "udp"
+
+[cache]
+enabled = true
+profile = "balanced"     # balanced | maximum_performance | low_memory | server | gaming
+max_ttl = 86400
+thresholds = [70, 85, 95]
+
+[filter]
+enabled = true
+allow = []
+deny = []
+# [[filter.lists]]
+# name = "StevenBlack"
+# path = "data/lists/stevenblack.hosts"
+
+[api]
+enabled = true
+listen = "127.0.0.1:8053"   # loopback only by default
+
+[storage]
+data_dir = "data"
+
+[logging]
+level = "info"
+json = false
+query_log = false
+
+[updates]
+# Set both to the official repository to enable the Update Center.
+github_owner = ""
+github_repo = ""
+auto_check = false

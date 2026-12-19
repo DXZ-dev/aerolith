@@ -1,0 +1,21 @@
+[package]
+name = "aerolith-server"
+description = "AEROLITH Server daemon (aerolithd)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aerolithd"
+path = "src/main.rs"
+
+[dependencies]
+aerolith-core.workspace = true
+dns-engine.workspace = true
+filter-engine.workspace = true
+shared-api.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+clap.workspace = true
+anyhow.workspace = true
