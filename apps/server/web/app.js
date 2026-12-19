@@ -194,7 +194,7 @@ const SCREENS = {
   },
 
   async blocklists() {
-    const [st, sum] = await Promise.all([api("/settings"), api("/filter/summary")]);
+    const [st, sum, sys] = await Promise.all([api("/settings"), api("/filter/summary"), api("/system")]);
     const msg = h("p", { class: "note", role: "status" });
     const reload = () => render(true);
     const refresh = h("button", { class: "quiet", type: "button", onclick: async () => {
@@ -224,6 +224,7 @@ const SCREENS = {
         h("td", { class: "r small" }, "Edit in the configuration file"))),
     ];
     return [
+      sys.filter_enabled ? null : h("p", { class: "err" }, "Filtering is turned off in the configuration file ([filter] enabled = false): lists are kept but nothing is blocked."),
       head("Blocklist Sources", `${fmt(sum.blocked_domains)} domains are blocked. Lists added here are downloaded over HTTPS, checked, and updated every day; if an update fails the previous copy stays in use.`, refresh),
       card("Your lists", null, rows.length
         ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "List"), h("th", { class: "r" }, "Rules"), h("th", {}, "Updated"), h("th", {}, "State"), h("th", {}))), h("tbody", {}, rows)))

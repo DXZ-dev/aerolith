@@ -18,6 +18,8 @@ Format: Keep a Changelog. Versioning: SemVer.
   upstreams, so downloads work without a system resolver.
 - Setup assistant: new Network and Blocklists steps; new Settings screen.
 - `aerolithd --print-effective`; the installer uses it to show the addresses really in use.
+- Filtering is on by default when the configuration does not say otherwise; the Blocklist Sources
+  screen warns when it is turned off.
 - New installations serve the web interface on the machine's private LAN address over HTTPS by
   default (`--web-listen 127.0.0.1:8053` keeps it local-only).
 ### Fixed

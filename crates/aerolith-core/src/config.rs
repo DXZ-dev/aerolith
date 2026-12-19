@@ -132,13 +132,25 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct FilterConfig {
     pub enabled: bool,
     pub lists: Vec<ListSource>,
     pub allow: Vec<String>,
     pub deny: Vec<String>,
+}
+
+// Filtering is the product's purpose: on unless the configuration turns it off.
+impl Default for FilterConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            lists: vec![],
+            allow: vec![],
+            deny: vec![],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -310,6 +322,13 @@ mod tests {
         assert!(Config::from_toml_str("[api]\nlisten = \"0.0.0.0:8053\"\ntls = \"self_signed\"\nrequire_auth = false\n").is_err());
         assert!(Config::from_toml_str("[api]\nlisten = \"0.0.0.0:8053\"\ntls = \"self_signed\"\n").is_ok());
         assert!(Config::from_toml_str("[api]\ntls = \"custom\"\n").is_err());
+    }
+
+    #[test]
+    fn filtering_is_on_by_default() {
+        assert!(Config::default().filter.enabled);
+        assert!(Config::from_toml_str("[dns]\n").unwrap().filter.enabled);
+        assert!(!Config::from_toml_str("[filter]\nenabled = false\n").unwrap().filter.enabled);
     }
 
     #[test]
