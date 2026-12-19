@@ -1,0 +1,52 @@
+//! Embedded web administration interface (static files compiled into the binary).
+use axum::http::{header, HeaderValue, Request};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+
+const INDEX: &str = include_str!("../web/index.html");
+const APP_JS: &str = include_str!("../web/app.js");
+const APP_CSS: &str = include_str!("../web/app.css");
+
+fn asset(body: &'static str, ctype: &'static str) -> Response {
+    ([(header::CONTENT_TYPE, ctype), (header::CACHE_CONTROL, "no-cache")], body).into_response()
+}
+
+pub fn routes() -> Router {
+    Router::new()
+        .route("/", get(|| async { asset(INDEX, "text/html; charset=utf-8") }))
+        .route("/app.js", get(|| async { asset(APP_JS, "text/javascript; charset=utf-8") }))
+        .route("/app.css", get(|| async { asset(APP_CSS, "text/css; charset=utf-8") }))
+}
+
+/// Security headers for every response (UI and API). The UI loads nothing from other origins.
+pub async fn security_headers(req: Request<axum::body::Body>, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    let set = |h: &mut axum::http::HeaderMap, k: &'static str, v: &'static str| {
+        h.insert(k, HeaderValue::from_static(v));
+    };
+    set(
+        h,
+        "content-security-policy",
+        "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    );
+    set(h, "x-content-type-options", "nosniff");
+    set(h, "x-frame-options", "DENY");
+    set(h, "referrer-policy", "no-referrer");
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ui_references_only_local_assets() {
+        for f in [super::INDEX, super::APP_JS, super::APP_CSS] {
+            assert!(
+                !f.contains("http://") && !f.contains("https://"),
+                "web UI must not load external resources"
+            );
+        }
+    }
+}

@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod web;
+
 #[derive(Parser)]
 #[command(name = "aerolithd", version, about = "AEROLITH Server daemon")]
 struct Args {
@@ -71,9 +73,11 @@ async fn main() -> Result<()> {
             resolver: resolver.clone(),
             storage: storage.clone(),
             started: Instant::now(),
-        });
+        })
+        .merge(web::routes())
+        .layer(axum::middleware::from_fn(web::security_headers));
         let listener = tokio::net::TcpListener::bind(cfg.api.listen).await.context("binding API")?;
-        tracing::info!(addr = %cfg.api.listen, "management API listening");
+        tracing::info!(addr = %cfg.api.listen, "web interface and API listening");
         Some(tokio::spawn(async move { axum::serve(listener, app).await }))
     } else {
         None
