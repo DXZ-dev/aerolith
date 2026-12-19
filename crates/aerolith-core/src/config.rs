@@ -257,6 +257,13 @@ mod tests {
     }
 
     #[test]
+    fn linux_template_parses() {
+        let cfg = Config::from_toml_str(include_str!("../../../installers/linux/aerolith.toml")).unwrap();
+        assert!(cfg.api.listen.ip().is_loopback());
+        assert_eq!(cfg.storage.data_dir, std::path::PathBuf::from("/var/lib/aerolith"));
+    }
+
+    #[test]
     fn unknown_keys_rejected() {
         let err = Config::from_toml_str("[dns]\nlisten_typo = []\n").unwrap_err();
         assert!(err.to_string().contains("listen_typo"));

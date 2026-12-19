@@ -17,3 +17,61 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  # Real installation test on a systemd host: install, query, reconfigure, upgrade, uninstall.
+  linux-install:
+    runs-on: ubuntu-latest
+    needs: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Shellcheck
+        run: shellcheck installers/linux/*.sh scripts/*.sh
+      - name: Build and package
+        run: |
+          cargo build --release -p aerolith-server
+          scripts/package-linux.sh target/release/aerolithd x86_64 dist
+      - name: Install
+        run: sudo installers/linux/install.sh --archive dist/aerolith-server-*-linux-x86_64.tar.gz --yes
+      - name: Verify service
+        run: |
+          set -eux
+          systemctl is-active aerolith
+          test "$(ps -o user= -C aerolithd)" = aerolith
+          curl -fsS http://127.0.0.1:8053/api/v1/health | grep '"status":"ok"'
+          sudo apt-get install -y -qq dnsutils >/dev/null
+          dig @127.0.0.1 example.com A +short +time=3 | grep -E '^[0-9.]+$'
+          dig @127.0.0.1 example.com A +tcp +short +time=3 | grep -E '^[0-9.]+$'
+          curl -fsS http://127.0.0.1:8053/api/v1/dns/stats
+      - name: Reconfigure (denylist) and restart
+        run: |
+          set -eux
+          sudo sed -i 's/^deny = \[\]/deny = ["blocked.example"]/' /etc/aerolith/aerolith.toml
+          sudo systemctl restart aerolith
+          sleep 2
+          test "$(dig @127.0.0.1 www.blocked.example A +short)" = "0.0.0.0"
+          curl -fsS "http://127.0.0.1:8053/api/v1/filter/explain?domain=www.blocked.example" | grep user_deny
+      - name: Upgrade in place keeps configuration
+        run: |
+          set -eux
+          sudo installers/linux/install.sh --archive dist/aerolith-server-*-linux-x86_64.tar.gz --yes
+          sudo grep -q 'blocked.example' /etc/aerolith/aerolith.toml
+          sudo ls /var/backups/aerolith | grep -q .
+          systemctl is-active aerolith
+      - name: Tampered archive is rejected
+        run: |
+          set -eux
+          cp dist/aerolith-server-*-linux-x86_64.tar.gz /tmp/bad.tar.gz
+          echo garbage >> /tmp/bad.tar.gz
+          if sudo installers/linux/install.sh --archive /tmp/bad.tar.gz --sha256 "$(cut -d' ' -f1 dist/*.sha256)" --yes; then exit 1; fi
+          systemctl is-active aerolith
+      - name: Uninstall
+        run: |
+          set -eux
+          sudo /opt/aerolith/share/uninstall.sh --purge --yes
+          ! systemctl is-active aerolith
+          test ! -e /opt/aerolith && test ! -e /etc/aerolith && ! getent passwd aerolith
+      - name: Service log on failure
+        if: failure()
+        run: sudo journalctl -u aerolith -n 100 --no-pager || true

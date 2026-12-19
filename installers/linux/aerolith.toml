@@ -1,0 +1,58 @@
+# AEROLITH Server configuration (/etc/aerolith/aerolith.toml).
+# Validate after editing:  sudo -u aerolith /opt/aerolith/bin/aerolithd --config /etc/aerolith/aerolith.toml --check-config
+# Apply:                   sudo systemctl restart aerolith
+
+[dns]
+# Loopback only by default: AEROLITH never takes over your network's DNS without you deciding to.
+# To serve the LAN, add this machine's LAN address, e.g. "192.168.1.10:53", then point your router's
+# DHCP DNS setting (or individual devices) at it. See docs/NETWORK_ARCHITECTURE.md.
+listen = ["127.0.0.1:53"]
+upstream_timeout_ms = 2000
+failure_threshold = 3
+recovery_secs = 30
+block_mode = "null_ip"
+block_ttl = 60
+
+[[dns.upstreams]]
+name = "Cloudflare"
+address = "1.1.1.1:53"
+protocol = "udp"
+
+[[dns.upstreams]]
+name = "Quad9"
+address = "9.9.9.9:53"
+protocol = "udp"
+
+[cache]
+enabled = true
+profile = "server"
+max_ttl = 86400
+thresholds = [70, 85, 95]
+
+[filter]
+enabled = true
+allow = []
+deny = []
+# Lists are local files. Example:
+# [[filter.lists]]
+# name = "StevenBlack"
+# path = "/var/lib/aerolith/lists/stevenblack.hosts"
+
+[api]
+enabled = true
+# Web interface + API. Loopback only until remote authentication and TLS are available.
+# From another computer use an SSH tunnel:  ssh -L 8053:127.0.0.1:8053 user@server
+listen = "127.0.0.1:8053"
+
+[storage]
+data_dir = "/var/lib/aerolith"
+
+[logging]
+level = "info"
+json = false
+query_log = false
+
+[updates]
+github_owner = "DXZ-dev"
+github_repo = "aerolith"
+auto_check = false
