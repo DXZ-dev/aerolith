@@ -20,7 +20,7 @@ CI: fmt + clippy + 35 tests on ubuntu & windows; `linux-install` job installs, q
 logs in, reconfigures, upgrades, rejects a tampered archive and purges.
 
 ## Not done / known limitations
-- Release v0.1.0 exists as a **draft** (release.yml green: tests, x86_64 + aarch64 packages, SHA256SUMS).
+- Releases v0.1.0 and v0.1.1 exist as **drafts** (release.yml green: tests, x86_64 + aarch64 packages, SHA256SUMS).
   Publishing it is the owner's decision; until then `install.sh` without `--archive` finds no release.
 - TLS is self-signed or admin-provided (no ACME). No signature verification of releases (checksums only).
 - Blocklists only from local files (no download/scheduling/versions); no DoH/DoT; no resolver benchmarking.
@@ -29,7 +29,10 @@ logs in, reconfigures, upgrades, rejects a tampered archive and purges.
 
 ## Test deployment (owner's VM)
 - `root@192.168.18.70`, Ubuntu 24.04 in an LXC container; SSH key `~/.ssh/aerolith_vm` (on the owner's PC).
-- v0.1.0 installed 2026-12-19 from the draft release assets with `install.sh --archive` (checksum OK, healthy).
+- v0.1.0 installed 2026-12-19 from the draft release assets with `install.sh --archive` (checksum OK, healthy);
+  upgraded in place to v0.1.1 the same day (backup in /var/backups/aerolith, config preserved).
+- Web UI: https://192.168.18.70:8053/ (self-signed, http:// redirects; backup of the previous config:
+  /etc/aerolith/aerolith.toml.before-https). Certificate SHA-256 fingerprint starts 0B:37:89:85.
 - Config changes made for testing (backup: /etc/aerolith/aerolith.toml.orig): DNS also listens on
   192.168.18.70:53; StevenBlack hosts list at /var/lib/aerolith/lists/stevenblack.hosts (91,974 rules).
 - Verified from the owner's PC over the LAN: resolution 4–5 ms, cache 1 ms, ads/trackers → 0.0.0.0, NXDOMAIN OK;
