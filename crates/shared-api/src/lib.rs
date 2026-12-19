@@ -1,7 +1,10 @@
 //! Management REST API, version 1. All responses are JSON and contain only measured data.
 //!
-//! Security: this router has no authentication yet, so the server binary refuses to bind it to a
-//! non-loopback address (see `apps/server`). Remote access arrives with token auth + TLS (phase 4).
+//! Security: every `/api/` route except health and the auth endpoints requires an administrator
+//! session (see [`auth`]). TLS is not implemented yet, so the server binary still refuses to bind
+//! the API to a non-loopback address.
+pub mod auth;
+
 use aerolith_core::journal::{ChangeStatus, NewChange};
 use aerolith_core::storage::Storage;
 use axum::extract::{Query, State};
@@ -20,6 +23,7 @@ pub struct AppState {
     pub resolver: Arc<Resolver>,
     pub storage: Storage,
     pub started: Instant,
+    pub auth: Arc<auth::Auth>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -32,6 +36,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/filter/summary", get(filter_summary))
         .route("/api/v1/filter/explain", get(filter_explain))
         .route("/api/v1/journal", get(journal))
+        .route("/api/v1/auth/status", get(auth::status))
+        .route("/api/v1/auth/login", post(auth::login))
+        .route("/api/v1/auth/logout", post(auth::logout))
+        .route_layer(axum::middleware::from_fn_with_state(state.clone(), auth::guard))
         .with_state(state)
 }
 
@@ -137,26 +145,106 @@ mod tests {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
-    fn app() -> Router {
+    fn app_with(require_auth: bool) -> (Router, Storage) {
         let mut fb = filter_engine::FilterBuilder::new();
         fb.add_list("L", "0.0.0.0 ads.test\n");
         let r = Arc::new(Resolver::new(&Config::default(), fb.build()));
-        router(AppState {
+        let storage = Storage::open_in_memory().unwrap();
+        let state = AppState {
             resolver: r,
-            storage: Storage::open_in_memory().unwrap(),
+            storage: storage.clone(),
             started: Instant::now(),
-        })
+            auth: Arc::new(auth::Auth::new(require_auth, 1)),
+        };
+        (router(state), storage)
+    }
+
+    fn app() -> Router {
+        app_with(false).0
+    }
+
+    async fn send(app: &Router, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+        let res = app.clone().oneshot(req).await.unwrap();
+        let (status, headers) = (res.status(), res.headers().clone());
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        (status, headers, serde_json::from_slice(&body).unwrap())
     }
 
     async fn call(app: &Router, method: &str, uri: &str) -> (StatusCode, serde_json::Value) {
-        let res = app
-            .clone()
-            .oneshot(Request::builder().method(method).uri(uri).body(Body::empty()).unwrap())
-            .await
+        let (s, _, v) = send(app, Request::builder().method(method).uri(uri).body(Body::empty()).unwrap()).await;
+        (s, v)
+    }
+
+    fn login_req(pw: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/login")
+            .body(Body::from(serde_json::to_vec(&json!({ "password": pw })).unwrap()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn auth_flow() {
+        let (app, storage) = app_with(true);
+        // No password yet: protected routes say setup is required; health stays public.
+        let (st, v) = call(&app, "GET", "/api/v1/dns/stats").await;
+        assert_eq!((st, v["setup_required"].as_bool()), (StatusCode::UNAUTHORIZED, Some(true)));
+        assert_eq!(call(&app, "GET", "/api/v1/health").await.0, StatusCode::OK);
+
+        assert!(auth::hash_password("short").is_err());
+        storage
+            .set_admin_hash(&auth::hash_password("correct horse battery").unwrap(), 0)
             .unwrap();
-        let status = res.status();
-        let body = res.into_body().collect().await.unwrap().to_bytes();
-        (status, serde_json::from_slice(&body).unwrap())
+        assert_eq!(send(&app, login_req("wrong password!")).await.0, StatusCode::UNAUTHORIZED);
+
+        let (st, headers, v) = send(&app, login_req("correct horse battery")).await;
+        assert_eq!(st, StatusCode::OK);
+        let cookie = headers[axum::http::header::SET_COOKIE].to_str().unwrap();
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+        let token = v["token"].as_str().unwrap().to_string();
+
+        let authed = |uri: &str, method: &str| {
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        assert_eq!(send(&app, authed("/api/v1/dns/stats", "GET")).await.0, StatusCode::OK);
+        let cookie_req = Request::builder()
+            .uri("/api/v1/dns/stats")
+            .header("cookie", format!("other=1; {}={token}", auth::COOKIE))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(send(&app, cookie_req).await.0, StatusCode::OK);
+
+        // Cross-origin POST is rejected even with a valid session.
+        let mut x = authed("/api/v1/cache/clear", "POST");
+        x.headers_mut().insert("origin", "http://evil.example".parse().unwrap());
+        x.headers_mut().insert("host", "127.0.0.1:8053".parse().unwrap());
+        assert_eq!(send(&app, x).await.0, StatusCode::FORBIDDEN);
+
+        // Changing the password invalidates existing sessions.
+        storage
+            .set_admin_hash(&auth::hash_password("another long secret").unwrap(), i64::MAX)
+            .unwrap();
+        assert_eq!(send(&app, authed("/api/v1/dns/stats", "GET")).await.0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn login_is_throttled() {
+        let (app, storage) = app_with(true);
+        storage
+            .set_admin_hash(&auth::hash_password("correct horse battery").unwrap(), 0)
+            .unwrap();
+        for _ in 0..5 {
+            assert_eq!(send(&app, login_req("nope nope nope")).await.0, StatusCode::UNAUTHORIZED);
+        }
+        assert_eq!(
+            send(&app, login_req("correct horse battery")).await.0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
     }
 
     #[tokio::test]

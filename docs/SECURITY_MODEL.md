@@ -2,8 +2,12 @@
 - **Privilege:** `aerolithd` runs as user `aerolith`; binding :53 uses `CAP_NET_BIND_SERVICE`;
   traffic control uses a narrow helper with `CAP_NET_ADMIN` (phase 6). Windows service: LocalService
   where possible.
-- **API:** loopback by default. Remote requires TLS and token auth (argon2-hashed credentials, phase 4).
-  No endpoint executes arbitrary commands.
+- **API / web UI:** loopback only until TLS exists (the daemon refuses other addresses). Login required by
+  default: one administrator password stored as an argon2id hash (set with `aerolithd set-admin-password`,
+  min. 10 chars); 256-bit random session tokens in memory, sent as an HttpOnly SameSite=Strict cookie or
+  `Authorization: Bearer`; sessions issued before a password change are rejected; 5 failed logins per IP
+  lock that IP out for 5 minutes; state-changing requests with a foreign `Origin` are rejected. CSP
+  `default-src 'self'`, no external resources. No endpoint executes commands.
 - **Local IPC (Windows):** named pipe with an ACL restricted to SYSTEM, Administrators and the
   interactive user.
 - **Inputs:** config is strictly typed (unknown keys rejected); blocklists parsed line by line with size

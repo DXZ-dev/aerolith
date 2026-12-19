@@ -1,9 +1,10 @@
 //! `aerolithd` — AEROLITH Server daemon.
 use aerolith_core::{logging, storage::Storage, Config};
 use anyhow::{bail, Context, Result};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use dns_engine::{DnsServer, Resolver};
 use filter_engine::FilterBuilder;
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -19,6 +20,55 @@ struct Args {
     /// Validate the configuration and exit (used by installers before restarting the service).
     #[arg(long)]
     check_config: bool,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Set or change the administrator password (reads it from the terminal or from stdin).
+    /// Run as the service user: sudo -u aerolith aerolithd --config /etc/aerolith/aerolith.toml set-admin-password
+    SetAdminPassword,
+}
+
+fn read_password() -> Result<String> {
+    if std::io::stdin().is_terminal() {
+        let a = rpassword::prompt_password("New administrator password: ")?;
+        let b = rpassword::prompt_password("Repeat password: ")?;
+        if a != b {
+            bail!("passwords do not match");
+        }
+        Ok(a)
+    } else {
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        Ok(line.trim_end_matches(['\r', '\n']).to_string())
+    }
+}
+
+fn set_admin_password(cfg: &Config) -> Result<()> {
+    let password = read_password()?;
+    let phc = shared_api::auth::hash_password(&password).map_err(anyhow::Error::msg)?;
+    let storage = Storage::open(&cfg.storage.data_dir.join("aerolith.db")).context("opening database")?;
+    let had = storage.admin_hash()?.is_some();
+    storage.set_admin_hash(&phc, aerolith_core::journal::now_unix())?;
+    storage.record_change(
+        aerolith_core::journal::NewChange {
+            component: "auth",
+            action: if had { "change_admin_password" } else { "set_admin_password" },
+            reason: "set from the command line",
+            previous_state: None,
+            new_state: None,
+        },
+        aerolith_core::journal::ChangeStatus::Applied,
+    )?;
+    let mut out = std::io::stdout();
+    writeln!(
+        out,
+        "Administrator password {}. Existing sessions are signed out.",
+        if had { "changed" } else { "set" }
+    )?;
+    Ok(())
 }
 
 fn build_filter(cfg: &Config) -> filter_engine::Filter {
@@ -51,15 +101,21 @@ async fn main() -> Result<()> {
         println!("configuration OK");
         return Ok(());
     }
+    if let Some(Command::SetAdminPassword) = args.command {
+        return set_admin_password(&cfg);
+    }
     logging::init(&cfg.logging);
     tracing::info!(version = aerolith_core::VERSION, "starting aerolithd");
 
-    // The API has no authentication yet: never expose it beyond loopback.
+    // TLS is not implemented yet: never expose the API (and its login) beyond loopback in clear text.
     if cfg.api.enabled && !cfg.api.listen.ip().is_loopback() {
         bail!(
-            "api.listen = {} is not a loopback address; remote management requires authentication and TLS, which are not implemented yet",
+            "api.listen = {} is not a loopback address; remote management requires TLS, which is not implemented yet (use an SSH tunnel)",
             cfg.api.listen
         );
+    }
+    if !cfg.api.require_auth {
+        tracing::warn!("api.require_auth = false: the web interface and API are usable without logging in");
     }
 
     let storage = Storage::open(&cfg.storage.data_dir.join("aerolith.db")).context("opening database")?;
@@ -73,12 +129,15 @@ async fn main() -> Result<()> {
             resolver: resolver.clone(),
             storage: storage.clone(),
             started: Instant::now(),
+            auth: Arc::new(shared_api::auth::Auth::new(cfg.api.require_auth, cfg.api.session_hours)),
         })
         .merge(web::routes())
         .layer(axum::middleware::from_fn(web::security_headers));
         let listener = tokio::net::TcpListener::bind(cfg.api.listen).await.context("binding API")?;
         tracing::info!(addr = %cfg.api.listen, "web interface and API listening");
-        Some(tokio::spawn(async move { axum::serve(listener, app).await }))
+        Some(tokio::spawn(async move {
+            axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await
+        }))
     } else {
         None
     };

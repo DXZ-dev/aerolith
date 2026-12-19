@@ -50,7 +50,12 @@ const na = (text) => h("span", { class: "na" }, text || "No measurements yet");
 async function api(path, opts) {
   const r = await fetch("/api/v1" + path, Object.assign({ headers: { Accept: "application/json" } }, opts));
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(body.error || `request failed (${r.status})`);
+  if (!r.ok) {
+    const e = new Error(body.error || `request failed (${r.status})`);
+    e.setup = !!body.setup_required;
+    e.login = !!body.login_required;
+    throw e;
+  }
   return body;
 }
 
@@ -216,6 +221,8 @@ async function render(first) {
     else main.replaceChildren(...page("Page not found", null, h("p", {}, h("a", { href: "#overview" }, "Go to the overview"))));
     setStatus(true);
   } catch (e) {
+    if (e.setup) { setStatus(true); main.replaceChildren(...setupScreen()); return; }
+    if (e.login) { setStatus(true); main.replaceChildren(...loginScreen()); return; }
     setStatus(false);
     main.replaceChildren(...page(label, null, h("p", { class: "err" }, "Could not load data from the service: " + e.message)));
   }
@@ -226,6 +233,36 @@ async function render(first) {
 function setStatus(ok) {
   const f = document.getElementById("nav-foot");
   f.replaceChildren(h("span", { class: "dot " + (ok ? "ok" : "bad") }), ok ? "Connected to the service" : "Service not reachable");
+  api("/auth/status").then((st) => {
+    if (st.required && st.authenticated) {
+      f.append(h("br"), h("button", { class: "quiet small", type: "button", onclick: async () => {
+        await api("/auth/logout", { method: "POST" }).catch(() => {});
+        render(false);
+      } }, "Log out"));
+    }
+  }).catch(() => {});
+}
+
+function loginScreen() {
+  const msg = h("p", { class: "err", role: "alert" });
+  const pw = h("input", { type: "password", name: "password", autocomplete: "current-password", "aria-label": "Administrator password", required: true });
+  async function submit(ev) {
+    ev.preventDefault();
+    msg.textContent = "";
+    try {
+      await api("/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: pw.value }) });
+      render(false);
+    } catch (e) { msg.textContent = e.message; pw.select(); }
+  }
+  setTimeout(() => pw.focus(), 0);
+  return page("Log in", "Enter the administrator password for this server.",
+    h("div", { class: "panel login" }, h("form", { class: "inline", onsubmit: submit }, pw, h("button", { type: "submit" }, "Log in")), msg));
+}
+
+function setupScreen() {
+  return page("Set an administrator password", "The web interface is locked until an administrator password exists. Run this on the server, then reload this page:",
+    h("pre", { class: "code" }, "sudo -u aerolith /opt/aerolith/bin/aerolithd \\\n  --config /etc/aerolith/aerolith.toml set-admin-password"),
+    h("p", { class: "note" }, "The password is stored only as an argon2id hash on the server. It needs at least 10 characters."));
 }
 
 window.addEventListener("hashchange", () => render(false));

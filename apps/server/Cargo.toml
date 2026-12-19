@@ -19,3 +19,4 @@ tokio.workspace = true
 tracing.workspace = true
 clap.workspace = true
 anyhow.workspace = true
+rpassword = "7"

@@ -43,6 +43,10 @@ enabled = true
 # Web interface + API. Loopback only until remote authentication and TLS are available.
 # From another computer use an SSH tunnel:  ssh -L 8053:127.0.0.1:8053 user@server
 listen = "127.0.0.1:8053"
+# Login is required. Set the password with:
+#   sudo -u aerolith /opt/aerolith/bin/aerolithd --config /etc/aerolith/aerolith.toml set-admin-password
+require_auth = true
+session_hours = 12
 
 [storage]
 data_dir = "/var/lib/aerolith"

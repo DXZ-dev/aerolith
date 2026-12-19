@@ -27,6 +27,12 @@ const MIGRATIONS: &[&str] = &[
         cache_hits INTEGER NOT NULL DEFAULT 0,
         upstream_failures INTEGER NOT NULL DEFAULT 0
      );",
+    // 3: single administrator credential (argon2id PHC string, never plaintext)
+    "CREATE TABLE admin_credentials (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        password_hash TEXT NOT NULL,
+        updated_unix INTEGER NOT NULL
+     );",
 ];
 
 #[derive(Clone)]
@@ -95,6 +101,32 @@ impl Storage {
     }
 }
 
+impl Storage {
+    /// Store the administrator password hash (PHC string). Replaces any previous one.
+    pub fn set_admin_hash(&self, phc: &str, now_unix: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO admin_credentials (id, password_hash, updated_unix) VALUES (1, ?1, ?2)
+                 ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash, updated_unix = excluded.updated_unix",
+                (phc, now_unix),
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// Returns (hash, updated_unix) when a password has been set.
+    pub fn admin_hash(&self) -> Result<Option<(String, i64)>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT password_hash, updated_unix FROM admin_credentials WHERE id = 1")?;
+            let mut rows = st.query([])?;
+            Ok(match rows.next()? {
+                Some(r) => Some((r.get(0)?, r.get(1)?)),
+                None => None,
+            })
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +140,15 @@ mod tests {
         drop(s);
         let s = Storage::open(&p).unwrap();
         assert_eq!(s.schema_version().unwrap(), MIGRATIONS.len() as i64);
+    }
+
+    #[test]
+    fn admin_hash_roundtrip() {
+        let s = Storage::open_in_memory().unwrap();
+        assert!(s.admin_hash().unwrap().is_none());
+        s.set_admin_hash("$argon2id$x", 10).unwrap();
+        s.set_admin_hash("$argon2id$y", 20).unwrap();
+        assert_eq!(s.admin_hash().unwrap(), Some(("$argon2id$y".to_string(), 20)));
     }
 
     #[test]

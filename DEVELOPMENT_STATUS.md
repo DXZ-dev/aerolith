@@ -2,33 +2,33 @@
 _Last updated: 2026-12-19_
 
 ## Current phase
-Phases 0–1 done; phase 2/3 partially done. **Priority: Linux Server + web UI (phase 4) before Windows.**
+Phase 4 (Linux Server) in progress. Priority set by the owner: Linux Server + web UI before Windows.
 
-## Done (verified by tests or real runs)
+## Done (verified by tests, CI or real runs)
 | Module | What works | Evidence |
 |---|---|---|
-| aerolith-core | typed TOML config (unknown keys rejected, validation), tracing, SQLite + migrations, change journal, hourly DNS counters | 8 unit tests |
-| cache-engine | TTL-aware LRU, TTL cap (never extended), 70/85/95 % cleanup, hit/miss/eviction/expired, per-type stats, cleanup history | 4 unit tests |
-| filter-engine | hosts / domain / AdGuard `||x^` and `@@` parsing, duplicate/malformed/unsupported counts, allow > deny > exception > block, explanation per decision | 5 unit tests |
-| dns-engine | UDP+TCP listeners, forwarding with random upstream id + response validation, ordered failover, health/recovery, SERVFAIL failover, TC→TCP retry, negative caching (RFC 2308), FORMERR, UDP truncation | 10 integration tests on loopback |
-| shared-api | REST v1: health, dns/stats, dns/upstreams, cache/stats, cache/clear (journaled), filter/summary, filter/explain, journal | 3 tests |
-| aerolithd | loads config + lists, serves DNS + API, persists counters, refuses non-loopback API | manual run 2026-12-19: real queries via Cloudflare, cache hit, block, NXDOMAIN OK |
+| aerolith-core | typed TOML config (unknown keys rejected), tracing, SQLite + 3 migrations, change journal, DNS counters, admin credential | 10 unit tests |
+| cache-engine | TTL-aware LRU, TTL cap (never extended), 70/85/95 % cleanup, stats per type, cleanup history | 4 unit tests |
+| filter-engine | hosts / domains / AdGuard `||x^` `@@` parsing, dup/malformed/unsupported counts, precedence, explanations | 5 unit tests |
+| dns-engine | UDP+TCP, forwarding (random id, response validation), ordered failover + recovery, SERVFAIL failover, TC→TCP, negative cache, FORMERR | 10 loopback integration tests |
+| shared-api | REST v1 + auth (argon2id, sessions, throttling, Origin check, password change revokes sessions) | 5 tests |
+| aerolithd | DNS + web UI + API, `--check-config`, `set-admin-password`, refuses non-loopback API (no TLS yet) | real run on Windows 2026-12-19 |
+| Web UI | Overview (query pipeline), DNS Intelligence, DNS Protection (explain), Blocklist Sources, Cache, Activity Log, login/setup screens; other 11 screens labelled "Not available yet"; strict CSP | checked in browser 2026-12-19 |
+| Linux install | install.sh (OS/arch detection, SHA-256 verify, user, dirs, hardened unit, config validation, health check, rollback), update.sh, uninstall.sh (--purge), package-linux.sh | CI job `linux-install` on Ubuntu + systemd |
 
-Totals: 30 tests passing; `cargo clippy -D warnings` and `cargo fmt --check` clean (Windows, Rust 1.100.1).
+CI: fmt + clippy + 35 tests on ubuntu & windows; `linux-install` job installs, queries with dig (UDP/TCP),
+logs in, reconfigures, upgrades, rejects a tampered archive and purges.
 
-## Not yet done / known limitations
-- Repo public at https://github.com/DXZ-dev/aerolith. CI (fmt + clippy + 30 tests) green on ubuntu-latest and windows-latest (run 50546777774, 2026-12-19).
-- Linux verified only via CI unit/integration tests; daemon never run as a real Linux service yet.
-- Not started: DoH/DoT/DoQ, resolver benchmarking + weighted selection, remote list download/versioning,
-  web UI, auth/TLS, systemd/install scripts, device discovery, Windows app, adaptive network, shaping,
-  diagnostics, Update Center.
-- Upstream health is per-process only (not persisted).
+## Not done / known limitations
+- No release published yet; `release.yml` (draft releases, x86_64 + aarch64, SHA256SUMS) not yet run.
+- No TLS → web UI only via loopback / SSH tunnel. No signature verification of releases (checksums only).
+- Blocklists only from local files (no download/scheduling/versions); no DoH/DoT; no resolver benchmarking.
+- Not started: device discovery, Windows app, adaptive network, shaping, diagnostics, Update Center UI.
+- Owner's Ubuntu VM (192.168.18.70) not yet set up: waiting for SSH key access (no password login by Claude).
 
 ## Exact next task
-Phase 4 (Linux Server), in this order:
-1. `installers/linux/`: systemd unit (`aerolith` user, `CAP_NET_BIND_SERVICE`, hardening), `install.sh`,
-   `uninstall.sh`, config template in `/etc/aerolith/aerolith.toml`, data in `/var/lib/aerolith`.
-2. Web admin UI served by aerolithd (static, embedded) using only real API data: Overview, DNS, Protection,
-   Blocklists, Cache, Activity Log; unimplemented screens labelled.
-3. Admin authentication (argon2 password, session token) — then allow non-loopback API with TLS.
-4. Linux CI build (x86_64 + ARM64) and release workflow.
+1. Deploy to the owner's VM once SSH key access exists: tag v0.1.0 → draft release → test install.sh there.
+2. TLS for the web UI (self-signed by default, custom cert option) so it can listen on the LAN.
+3. Blocklist manager: download from URL with validation, last-known-good versions, scheduled updates.
+4. Resolver benchmarking + weighted selection with hysteresis (DNS Intelligence).
+5. Device discovery (DHCP leases, ARP/ND) → Device Manager screen.

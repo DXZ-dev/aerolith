@@ -61,7 +61,7 @@ td.r, th.r { text-align: right; }
 
 .panel { background: var(--slate); border-radius: 10px; padding: 18px 20px; }
 form.inline { display: flex; gap: 10px; flex-wrap: wrap; }
-input[type=text] { flex: 1 1 280px; background: var(--basalt); color: var(--bone); border: 1px solid var(--line); border-radius: 7px; padding: 9px 12px; font: inherit; }
+input[type=text], input[type=password] { flex: 1 1 280px; background: var(--basalt); color: var(--bone); border: 1px solid var(--line); border-radius: 7px; padding: 9px 12px; font: inherit; }
 button { background: var(--olivine); color: #1b2128; border: 0; border-radius: 7px; padding: 9px 16px; font: 600 14px/1.2 var(--font); cursor: pointer; }
 button.quiet { background: transparent; color: var(--bone); border: 1px solid var(--line); }
 button:disabled { opacity: .5; cursor: default; }
@@ -79,3 +79,6 @@ button:disabled { opacity: .5; cursor: default; }
   .flow-total { font-size: 42px; }
 }
 @media (prefers-reduced-motion: reduce) { .flow-bar span { transition: none; } }
+button.small { padding: 5px 10px; font-size: 12.5px; margin-top: 10px; }
+.panel.login { max-width: 520px; }
+pre.code { background: var(--slate); border-radius: 8px; padding: 14px 16px; overflow-x: auto; font-size: 13.5px; }

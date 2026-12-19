@@ -146,12 +146,18 @@ pub struct FilterConfig {
 pub struct ApiConfig {
     pub enabled: bool,
     pub listen: SocketAddr,
+    /// Require administrator login for the web interface and API (strongly recommended).
+    pub require_auth: bool,
+    /// Session lifetime in hours.
+    pub session_hours: u32,
 }
 impl Default for ApiConfig {
     fn default() -> Self {
         Self {
             enabled: true,
             listen: "127.0.0.1:8053".parse().unwrap(),
+            require_auth: true,
+            session_hours: 12,
         }
     }
 }
@@ -226,6 +232,9 @@ impl Config {
         let [a, b, c] = self.cache.thresholds;
         if !(a < b && b < c && c <= 100) {
             return bad("cache.thresholds must be strictly increasing and <= 100");
+        }
+        if !(1..=720).contains(&self.api.session_hours) {
+            return bad("api.session_hours must be between 1 and 720");
         }
         if self.cache.max_entries == Some(0) {
             return bad("cache.max_entries must be > 0");

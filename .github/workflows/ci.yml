@@ -40,10 +40,20 @@ jobs:
           systemctl is-active aerolith
           test "$(ps -o user= -C aerolithd)" = aerolith
           curl -fsS http://127.0.0.1:8053/api/v1/health | grep '"status":"ok"'
+          curl -fsS http://127.0.0.1:8053/ | grep -q 'AEROLITH Server'
           sudo apt-get install -y -qq dnsutils >/dev/null
           dig @127.0.0.1 example.com A +short +time=3 | grep -E '^[0-9.]+$'
           dig @127.0.0.1 example.com A +tcp +short +time=3 | grep -E '^[0-9.]+$'
-          curl -fsS http://127.0.0.1:8053/api/v1/dns/stats
+      - name: Administrator login
+        run: |
+          set -eux
+          curl -s http://127.0.0.1:8053/api/v1/dns/stats | grep setup_required
+          openssl rand -hex 16 > /tmp/pw
+          sudo -u aerolith /opt/aerolith/bin/aerolithd --config /etc/aerolith/aerolith.toml set-admin-password < /tmp/pw
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8053/api/v1/dns/stats)" = 401
+          jq -n --arg p "$(cat /tmp/pw)" '{password:$p}' | curl -fsS -c /tmp/jar -H 'content-type: application/json' --data-binary @- http://127.0.0.1:8053/api/v1/auth/login
+          curl -fsS -b /tmp/jar http://127.0.0.1:8053/api/v1/dns/stats | grep '"queries":[1-9]'
+          echo "AUTH_JAR=/tmp/jar" >> "$GITHUB_ENV"
       - name: Reconfigure (denylist) and restart
         run: |
           set -eux
@@ -51,7 +61,8 @@ jobs:
           sudo systemctl restart aerolith
           sleep 2
           test "$(dig @127.0.0.1 www.blocked.example A +short)" = "0.0.0.0"
-          curl -fsS "http://127.0.0.1:8053/api/v1/filter/explain?domain=www.blocked.example" | grep user_deny
+          jq -n --arg p "$(cat /tmp/pw)" '{password:$p}' | curl -fsS -c /tmp/jar -H 'content-type: application/json' --data-binary @- http://127.0.0.1:8053/api/v1/auth/login
+          curl -fsS -b /tmp/jar "http://127.0.0.1:8053/api/v1/filter/explain?domain=www.blocked.example" | grep user_deny
       - name: Upgrade in place keeps configuration
         run: |
           set -eux

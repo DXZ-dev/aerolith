@@ -263,6 +263,9 @@ cat <<EOF
 
 AEROLITH Server $NEW_VERSION is installed.
 
+  Set the administrator password for the web interface (required once):
+               sudo -u $SVC_USER $PREFIX/bin/aerolithd --config $CONF set-admin-password
+
   Status:      systemctl status aerolith
   Logs:        journalctl -u aerolith -f
   Config:      $CONF   (validate: sudo -u $SVC_USER $PREFIX/bin/aerolithd --config $CONF --check-config)
