@@ -17,16 +17,21 @@ From a local archive (e.g. built with `scripts/package-linux.sh`):
 `sudo ./install.sh --archive aerolith-server-X.Y.Z-linux-x86_64.tar.gz` (needs the `.sha256` beside it).
 
 ## First steps
-1. Set the administrator password: `sudo -u aerolith /opt/aerolith/bin/aerolithd --config /etc/aerolith/aerolith.toml set-admin-password`
-2. Open the web interface. By default it listens on `127.0.0.1:8053` (SSH tunnel:
-   `ssh -L 8053:127.0.0.1:8053 user@server`). To open it from your LAN, install with
-   `--web-listen 192.168.1.10:8053`, or set in `[api]`: `listen = "192.168.1.10:8053"` and
-   `tls = "self_signed"`, then `sudo systemctl restart aerolith` and browse to https://192.168.1.10:8053/
-   (http:// is redirected). The certificate is self-signed: the browser warns once; accept it.
-   Only private-network clients can connect.
-3. Serve your LAN: add the server's LAN address to `[dns] listen` (e.g. `"192.168.1.10:53"`), then
-   `sudo systemctl restart aerolith`, and point your router's DHCP DNS (or single devices) at it.
+1. At the end of the installation the installer prints the web address and a **one-time setup code**
+   (also in `/var/lib/aerolith/setup-code`). By default the web interface listens on the machine's
+   private LAN address, port 8053, over HTTPS with a self-signed certificate: the browser warns once;
+   accept it. `http://` is redirected. Only private-network clients can connect.
+   (`--web-listen 127.0.0.1:8053` keeps it local-only; then use `ssh -L 8053:127.0.0.1:8053 user@server`.)
+2. Open it and follow the setup assistant: create the administrator password (with the setup code),
+   choose where DNS listens (tick the LAN address), pick blocklists, and see how to point the router
+   or devices at the server. Everything can be changed later under **Settings** and **Blocklist Sources**.
+3. Point your router's DHCP DNS (or single devices) at the server's LAN address.
    On Ubuntu, `systemd-resolved` uses 127.0.0.53:53 — that does not conflict with a LAN address.
+
+Settings made in the browser are stored in `/var/lib/aerolith/settings.toml` on top of
+`/etc/aerolith/aerolith.toml`. Delete that file and restart the service to go back to the file's
+values. The command line still works: `sudo -u aerolith /opt/aerolith/bin/aerolithd --config
+/etc/aerolith/aerolith.toml set-admin-password`.
 
 ## Update, uninstall, logs
 - `sudo /opt/aerolith/share/update.sh` (`--check` to only compare versions). Backs up binary and config,

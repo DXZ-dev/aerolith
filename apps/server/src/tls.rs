@@ -29,15 +29,28 @@ pub fn prepare(api: &ApiConfig, data_dir: &Path) -> Result<Option<TlsFiles>> {
                 cert: dir.join("cert.pem"),
                 key: dir.join("key.pem"),
             };
-            if !(files.cert.exists() && files.key.exists()) {
-                generate(&dir, &files, api.listen.ip())?;
+            // `names` lists the addresses the certificate covers. When the web interface moves to
+            // an address it does not cover, a new certificate is made (the browser asks once more).
+            let names_file = dir.join("names");
+            let ip = api.listen.ip();
+            let exists = files.cert.exists() && files.key.exists();
+            let covered = match std::fs::read_to_string(&names_file) {
+                Ok(n) => ip.is_unspecified() || ip.is_loopback() || n.lines().any(|l| l.trim() == ip.to_string()),
+                // Certificates made before this file existed were made for the address in use then.
+                Err(_) => true,
+            };
+            if !exists || !covered {
+                let names = generate(&dir, &files, ip)?;
+                std::fs::write(&names_file, names.join("\n") + "\n")?;
+            } else if !names_file.exists() {
+                let _ = std::fs::write(&names_file, format!("{ip}\n"));
             }
             Ok(Some(files))
         }
     }
 }
 
-fn generate(dir: &Path, files: &TlsFiles, listen: IpAddr) -> Result<()> {
+fn generate(dir: &Path, files: &TlsFiles, listen: IpAddr) -> Result<Vec<String>> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let mut names = vec!["localhost".to_string(), "127.0.0.1".to_string(), "::1".to_string()];
     if !listen.is_unspecified() && !listen.is_loopback() {
@@ -60,7 +73,7 @@ fn generate(dir: &Path, files: &TlsFiles, listen: IpAddr) -> Result<()> {
     write_private(&files.key, key.serialize_pem().as_bytes())?;
     std::fs::write(&files.cert, cert.pem())?;
     tracing::info!(names = ?names, path = %files.cert.display(), "generated self-signed TLS certificate");
-    Ok(())
+    Ok(names)
 }
 
 pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {

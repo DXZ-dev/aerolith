@@ -83,13 +83,20 @@ fn classify(line: &str) -> Line {
             None => (RuleKind::Block, line),
         };
         let body = &rest[2..];
-        let (domain, modifiers) = match body.split_once('^') {
-            Some((d, m)) => (d, m),
-            None => (body, ""),
-        };
+        let (pattern, m) = body.split_once('$').unwrap_or((body, ""));
+        let domain = pattern.strip_suffix('^').unwrap_or(pattern);
         // Only the bare form or `$important` is DNS-meaningful here; other modifiers are unsupported.
-        let m = modifiers.trim_start_matches('$');
-        if !(m.is_empty() || m == "important") || domain.contains('/') || domain.contains('*') {
+        // Patterns that match part of a name (`||ads-`, `||tracker.`, wildcards) are unsupported too.
+        if !(m.is_empty() || m == "important")
+            || domain.contains(['/', '*', '^', '|', ':'])
+            || domain.ends_with(['.', '-'])
+            || domain.starts_with(['.', '-'])
+        {
+            return Line::Unsupported;
+        }
+        // `||203.0.113.5^` blocks an IP address: meaningful for AdGuard's response filtering,
+        // not for name-based DNS blocking.
+        if domain.parse::<std::net::IpAddr>().is_ok() || domain.trim_matches(['[', ']']).parse::<std::net::Ipv6Addr>().is_ok() {
             return Line::Unsupported;
         }
         return match normalize_domain(domain) {
@@ -98,6 +105,11 @@ fn classify(line: &str) -> Line {
         };
     }
     if line.contains("##") || line.contains("#@#") || line.starts_with('/') || line.contains('$') || line.starts_with('|') {
+        return Line::Unsupported;
+    }
+    // AdGuard basic patterns without `||` (`.example.^`, `-tracker.net^`, `://host^`, `ads.example^`)
+    // match parts of names, which name-based DNS blocking cannot do exactly.
+    if line.contains('^') || line.starts_with(['.', '-']) || line.starts_with("://") {
         return Line::Unsupported;
     }
 
@@ -215,6 +227,14 @@ mod tests {
         );
         assert_eq!(rules.len(), 1);
         assert_eq!((r.malformed, r.unsupported), (0, 2));
+        let (_, r) = parse_list("||89.127.233.127^\n||[2001:db8::1]^\n");
+        assert_eq!((r.rules, r.malformed, r.unsupported), (0, 0, 2));
+        // Part-of-name patterns are unsupported; `$important` without `^` is a normal rule.
+        let (rules, r) = parse_list(
+            "||countly-\n||tracker.\n.ads.example^\n-telemetry.example^\n://x.example^\nads.example^\n||deloton.com$important\n",
+        );
+        assert_eq!((r.rules, r.malformed, r.unsupported), (1, 0, 6));
+        assert_eq!(rules[0].domain, "deloton.com");
     }
 
     #[test]

@@ -145,6 +145,26 @@ pre.code { background: var(--bg); border: 1px solid var(--line); border-radius: 
 pre.code.big { font-size: 20px; color: var(--cyan); text-align: center; padding: 14px; }
 .kv.howto { margin-top: 18px; grid-template-columns: 110px 1fr; }
 .kv.howto dd { text-align: left; color: var(--text); font-size: 12.5px; }
+.opts { display: grid; gap: 8px; }
+label.opt { display: grid; grid-template-columns: 20px 1fr; gap: 10px; align-items: start; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 9px; background: var(--bg); color: var(--text); font-size: 13.5px; cursor: pointer; }
+label.opt:has(input:checked) { border-color: rgba(34, 211, 238, .55); background: rgba(34, 211, 238, .05); }
+label.opt:has(input:disabled) { cursor: default; opacity: .75; }
+label.opt input { margin: 3px 0 0; accent-color: var(--cyan); width: 16px; height: 16px; }
+label.opt b { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-weight: 600; }
+label.opt small, .small { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.inline-label { display: flex; align-items: center; gap: 10px; color: var(--muted); }
+input.port { width: 96px; flex: none; background: var(--bg); color: var(--text); border: 1px solid var(--line-2); border-radius: 8px; padding: 9px 10px; font: inherit; }
+select { background: var(--bg); color: var(--text); border: 1px solid var(--line-2); border-radius: 8px; padding: 9px 10px; font: inherit; min-width: 260px; }
+.row { display: flex; gap: 14px; flex-wrap: wrap; align-items: end; }
+.btn-row { margin-top: 14px; }
+.section-gap { margin-top: 22px; }
+.ok-text { color: var(--green); margin: 8px 0 0; }
+.bad-text { color: var(--red); }
+.progress p { margin: 8px 0 0; }
+td.actions { white-space: nowrap; }
+button.small-btn { padding: 6px 10px; font-size: 12.5px; margin-left: 6px; }
+button.danger { color: var(--red); border-color: rgba(248, 113, 113, .35); }
+.gate.wide .card { width: min(620px, 100%); }
 .planned .card { max-width: 720px; }
 
 @media (max-width: 1100px) { .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .g21 { grid-template-columns: 1fr; } }

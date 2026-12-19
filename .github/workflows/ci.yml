@@ -32,8 +32,14 @@ jobs:
         run: |
           cargo build --release -p aerolith-server
           scripts/package-linux.sh target/release/aerolithd x86_64 dist
+      - name: Keep the package (for testing on a real machine before a release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: aerolith-server-linux-x86_64
+          path: dist/
+          retention-days: 14
       - name: Install
-        run: sudo installers/linux/install.sh --archive dist/aerolith-server-*-linux-x86_64.tar.gz --yes
+        run: sudo installers/linux/install.sh --archive dist/aerolith-server-*-linux-x86_64.tar.gz --web-listen 127.0.0.1:8053 --yes
       - name: Verify service
         run: |
           set -eux
@@ -84,6 +90,40 @@ jobs:
           # browsers use HTTP/2 over TLS and send Origin: login must still pass the origin check
           jq -n --arg p "$(cat /tmp/pw)" '{password:$p}' | curl -fsSk --http2 -H "Origin: https://$ip:8053" -H 'content-type: application/json' --data-binary @- "https://$ip:8053/api/v1/auth/login" | grep '"ok":true'
           jq -n --arg p "$(cat /tmp/pw)" '{password:$p}' | curl -sk --http2 -o /dev/null -w '%{http_code}' -H "Origin: https://evil.example" -H 'content-type: application/json' --data-binary @- "https://$ip:8053/api/v1/auth/login" | grep -x 403
+      - name: Settings and blocklists from the web interface
+        run: |
+          set -eux
+          ip=$(hostname -I | awk '{print $1}')
+          B="https://$ip:8053"
+          login() { jq -n --arg p "$(cat /tmp/pw)" '{password:$p}' | curl -fsSk -c /tmp/jar -H 'content-type: application/json' --data-binary @- "$1/api/v1/auth/login" >/dev/null; }
+          C() { curl -fsSk -b /tmp/jar -H 'content-type: application/json' -H "Origin: $B" "$@"; }
+          login "$B"
+          C "$B/api/v1/settings" | jq -e '(.interfaces | length) > 0 and (.catalog | length) == 5'
+          # DNS on the LAN address, applied without a restart
+          jq -n --arg a "$ip:53" '{listen:["127.0.0.1:53",$a]}' | C -X PUT --data-binary @- "$B/api/v1/settings/dns"
+          dig @"$ip" example.com A +short +time=3 | grep -E '^[0-9.]+$'
+          # a real blocklist is downloaded, validated and applied
+          C -d '{"name":"AdGuard DNS filter","url":"https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"}' "$B/api/v1/lists" | jq -e '.report.rules > 10000'
+          test "$(dig @127.0.0.1 doubleclick.net A +short)" = "0.0.0.0"
+          test "$(curl -sk -b /tmp/jar -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -H "Origin: $B" -d '{"url":"http://example.com/list.txt"}' "$B/api/v1/lists")" = 400
+          C "$B/api/v1/journal?limit=5" | jq -e 'map(.action) | index("add_list") and index("set_dns_listen")'
+          # settings survive a restart
+          sudo systemctl restart aerolith
+          sleep 3
+          dig @"$ip" example.com A +short +time=3 | grep -E '^[0-9.]+$'
+          test "$(dig @127.0.0.1 doubleclick.net A +short)" = "0.0.0.0"
+          sudo -u aerolith /opt/aerolith/bin/aerolithd --config /etc/aerolith/aerolith.toml --print-effective | grep "dns_listen=127.0.0.1:53,$ip:53"
+          # changing the web address restarts the service on the new address
+          login "$B"
+          jq -n '{listen:"127.0.0.1:8443"}' | C -X PUT --data-binary @- "$B/api/v1/settings/web" | jq -e '.restarting'
+          for _ in $(seq 1 20); do curl -fsSk https://127.0.0.1:8443/api/v1/health && break; sleep 1; done
+          curl -fsSk https://127.0.0.1:8443/api/v1/health | grep '"status":"ok"'
+          systemctl is-active aerolith
+          # going back to the configuration file's values
+          sudo rm /var/lib/aerolith/settings.toml
+          sudo systemctl restart aerolith
+          sleep 2
+          curl -fsSk "$B/api/v1/health" | grep '"status":"ok"'
       - name: Upgrade in place keeps configuration
         run: |
           set -eux

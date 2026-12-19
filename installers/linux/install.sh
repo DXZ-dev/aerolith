@@ -42,8 +42,9 @@ Options:
   --archive FILE       install from a local release archive instead of downloading
   --sha256 HEX         expected SHA-256 of --archive (else FILE.sha256 / SHA256SUMS beside it)
   --dns-listen ADDR    DNS listen address for a NEW configuration (repeatable), e.g. 192.168.1.10:53
-  --web-listen ADDR    serve the web interface on the LAN over HTTPS (self-signed certificate) for a
-                       NEW configuration, e.g. 192.168.1.10:8053 (default: 127.0.0.1:8053, plain HTTP)
+  --web-listen ADDR    web interface address for a NEW configuration. Default: this machine's private
+                       LAN address on port 8053 over HTTPS (self-signed certificate), so setup can be
+                       finished from another computer; 127.0.0.1:8053 keeps it local-only
   --no-start           install but do not start the service
   --yes                do not ask for confirmation
   --force-unsupported  continue on an untested distribution
@@ -229,8 +230,19 @@ if [[ ! -f "$CONF" ]]; then
     sed -i "0,/^listen = \[.*\]/s//listen = $list/" "$CONF"
   fi
   say "Wrote default configuration $CONF"
-  if [[ -n "$WEB_LISTEN" ]]; then
+  if [[ -z "$WEB_LISTEN" ]]; then
+    # Like other home DNS servers, open the setup page on the LAN (private addresses only).
+    lan_ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}')"
+    if [[ "$lan_ip" =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.) ]]; then
+      WEB_LISTEN="$lan_ip:8053"
+    else
+      say "No private LAN address found: the web interface stays on 127.0.0.1:8053"
+    fi
+  fi
+  if [[ -n "$WEB_LISTEN" && "$WEB_LISTEN" != 127.0.0.1:* ]]; then
     sed -i "s|^listen = \"127.0.0.1:8053\"|listen = \"$WEB_LISTEN\"|; s|^tls = \"off\"|tls = \"self_signed\"|" "$CONF"
+  elif [[ -n "$WEB_LISTEN" ]]; then
+    sed -i "s|^listen = \"127.0.0.1:8053\"|listen = \"$WEB_LISTEN\"|" "$CONF"
   fi
 elif [[ ${#DNS_LISTEN[@]} -gt 0 || -n "$WEB_LISTEN" ]]; then
   warn "--dns-listen/--web-listen ignored: $CONF already exists (edit it manually)"
@@ -253,9 +265,11 @@ if [[ $NO_START -eq 1 ]]; then
 fi
 
 # --- 13-14. start and health check ------------------------------------------------------------
-api_listen="$(awk '/^\[api\]/{s=1;next} /^\[/{s=0} s && /^listen *=/{gsub(/[" ]/,"",$0); split($0,a,"="); print a[2]; exit}' "$CONF")"
-api_listen="${api_listen:-127.0.0.1:8053}"
-api_tls="$(awk '/^\[api\]/{s=1;next} /^\[/{s=0} s && /^tls *=/{gsub(/[" ]/,"",$0); split($0,a,"="); print a[2]; exit}' "$CONF")"
+# Effective addresses: the configuration file plus settings changed in the web interface.
+effective="$(runuser -u "$SVC_USER" -- "$PREFIX/bin/aerolithd" --config "$CONF" --print-effective 2>/dev/null || true)"
+api_listen="$(sed -n 's/^api_listen=//p' <<<"$effective")"; api_listen="${api_listen:-127.0.0.1:8053}"
+api_tls="$(sed -n 's/^api_tls=//p' <<<"$effective")"
+dns_now="$(sed -n 's/^dns_listen=//p' <<<"$effective")"
 scheme=http; curl_tls=()
 if [[ -n "$api_tls" && "$api_tls" != off ]]; then scheme=https; curl_tls=(-k); fi
 # A wildcard listen address is reachable through loopback for the health check.
@@ -297,7 +311,6 @@ $(setup_msg)
   Update:      sudo $PREFIX/share/update.sh
   Uninstall:   sudo $PREFIX/share/uninstall.sh [--purge]
 
-DNS currently listens on: $(awk '/^\[dns\]/{s=1;next} /^\[/{s=0} s && /^listen *=/{sub(/^listen *= */,"");print;exit}' "$CONF")
-Nothing on your network uses AEROLITH yet. To protect the LAN, listen on this machine's LAN IP and
-point your router's DHCP DNS (or individual devices) to it. See docs/NETWORK_ARCHITECTURE.md.
+DNS currently listens on: ${dns_now:-unknown}
+Choose the network addresses and blocklists in the web interface (setup assistant or Settings).
 EOF

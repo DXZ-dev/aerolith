@@ -3,6 +3,27 @@ Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-19
+### Added
+- Settings from the web interface, stored in `data_dir/settings.toml` on top of the configuration
+  file (delete it to go back to the file's values); every change is validated and journaled.
+  - DNS listen addresses: chosen from the server's network interfaces, applied without a restart
+    (the previous addresses are restored if the new ones cannot be bound).
+  - Web interface address: the service restarts itself (exit status 75, `RestartForceExitStatus`);
+    the self-signed certificate is re-issued when the new address is not covered. If the saved
+    address cannot be bound at startup, the configuration file's address is used.
+- Blocklist manager: add popular lists or any https:// list, turn lists on/off, remove, update now;
+  downloads are size-limited, validated (no web pages, real rules) and the previous copy is kept
+  (`<id>.prev.txt`); enabled lists update daily; list hosts are resolved through AEROLITH's own
+  upstreams, so downloads work without a system resolver.
+- Setup assistant: new Network and Blocklists steps; new Settings screen.
+- `aerolithd --print-effective`; the installer uses it to show the addresses really in use.
+- New installations serve the web interface on the machine's private LAN address over HTTPS by
+  default (`--web-listen 127.0.0.1:8053` keeps it local-only).
+### Fixed
+- AdGuard-syntax lists: part-of-name patterns (`||ads-`, `.example^`, `://host^`) and IP rules are
+  counted as unsupported instead of malformed or misread; `||domain$important` without `^` is accepted.
+
 ## [0.1.2] - 2026-12-19
 ### Added
 - First-run setup assistant in the web interface: welcome, administrator password (authorised by a

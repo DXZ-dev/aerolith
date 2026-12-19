@@ -25,7 +25,7 @@ pub struct AppState {
     pub started: Instant,
     pub auth: Arc<auth::Auth>,
     /// Static facts about this installation (listen addresses, TLS, hostname), set at startup.
-    pub info: Arc<serde_json::Value>,
+    pub info: Arc<parking_lot::RwLock<serde_json::Value>>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -132,7 +132,7 @@ async fn filter_explain(State(s): State<AppState>, Query(q): Query<ExplainQ>) ->
 
 async fn system(State(s): State<AppState>) -> Json<serde_json::Value> {
     let f = s.resolver.filter();
-    let mut v = (*s.info).clone();
+    let mut v = s.info.read().clone();
     if let Some(o) = v.as_object_mut() {
         o.insert("blocked_domains".into(), json!(f.blocked_domains()));
         o.insert("lists".into(), json!(f.lists().len()));
@@ -176,7 +176,7 @@ mod tests {
             storage: storage.clone(),
             started: Instant::now(),
             auth: a.clone(),
-            info: Arc::new(json!({})),
+            info: Arc::new(parking_lot::RwLock::new(json!({}))),
         };
         (router(state), storage, a)
     }

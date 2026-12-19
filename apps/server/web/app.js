@@ -38,7 +38,6 @@ const PLANNED = {
   diagnostics: "Tests gateway, DNS, internet reachability, loss, jitter and MTU, and explains where a problem most likely is.",
   routing: "Route diagnostics, gateway failover and optional WireGuard, with every change validated and reversible.",
   servers: "Manages several AEROLITH servers from one place. Used mainly by the Windows desktop app.",
-  settings: "Edits configuration from the browser. For now, edit /etc/aerolith/aerolith.toml and restart the service.",
   updates: "Checks GitHub Releases, shows release notes and installs verified updates. For now run: sudo /opt/aerolith/share/update.sh",
 };
 
@@ -195,16 +194,51 @@ const SCREENS = {
   },
 
   async blocklists() {
-    const sum = await api("/filter/summary");
+    const [st, sum] = await Promise.all([api("/settings"), api("/filter/summary")]);
+    const msg = h("p", { class: "note", role: "status" });
+    const reload = () => render(true);
+    const refresh = h("button", { class: "quiet", type: "button", onclick: async () => {
+      refresh.disabled = true; msg.textContent = "Downloading every enabled list…";
+      try {
+        const r = await post("/lists/refresh");
+        const bad = r.results.filter((x) => !x.ok);
+        msg.textContent = bad.length ? `Updated with errors: ${bad.map((b) => `${b.name}: ${b.error}`).join("; ")}` : `Updated ${r.results.length} list${r.results.length === 1 ? "" : "s"}.`;
+        setTimeout(reload, 1200);
+      } catch (e) { msg.textContent = e.message; refresh.disabled = false; }
+    } }, "Update all now");
+    const report = Object.fromEntries(sum.lists.map((l) => [l.name, l.report]));
+    const rows = [
+      ...st.lists.map((l) => h("tr", {},
+        h("td", {}, h("b", {}, l.name), h("div", { class: "small" }, l.url)),
+        h("td", { class: "r cy" }, l.enabled && report[l.name] ? fmt(report[l.name].rules) : l.rules != null ? fmt(l.rules) : "—"),
+        h("td", {}, l.updated_unix ? ago(l.updated_unix) : "never",
+          l.last_error ? h("div", { class: "small bad-text" }, "Last attempt failed: " + l.last_error) : null),
+        h("td", {}, h("span", { class: "tag " + (l.enabled ? "ok" : "") }, l.enabled ? "On" : "Off")),
+        h("td", { class: "r actions" },
+          h("button", { class: "quiet small-btn", type: "button", onclick: async (ev) => { ev.target.disabled = true; try { await api(`/lists/${l.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: !l.enabled }) }); reload(); } catch (e) { msg.textContent = e.message; } } }, l.enabled ? "Turn off" : "Turn on"),
+          h("button", { class: "quiet small-btn danger", type: "button", onclick: async (ev) => { if (!confirm(`Remove “${l.name}”?`)) return; ev.target.disabled = true; try { await api(`/lists/${l.id}`, { method: "DELETE" }); reload(); } catch (e) { msg.textContent = e.message; } } }, "Remove")))),
+      ...st.local_lists.map((l) => h("tr", {},
+        h("td", {}, h("b", {}, l.name), h("div", { class: "small" }, String(l.path))),
+        h("td", { class: "r cy" }, report[l.name] ? fmt(report[l.name].rules) : "—"),
+        h("td", {}, "local file"), h("td", {}, h("span", { class: "tag " + (l.enabled ? "ok" : "") }, l.enabled ? "On" : "Off")),
+        h("td", { class: "r small" }, "Edit in the configuration file"))),
+    ];
     return [
-      head("Blocklist Sources", "Lists loaded when the service started, and what was found in each."),
-      card("Sources", `${sum.lists.length} list${sum.lists.length === 1 ? "" : "s"}, ${fmt(sum.blocked_domains)} blocked domains`,
-        sum.lists.length
-          ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "List"), h("th", { class: "r" }, "Rules"), h("th", { class: "r" }, "Duplicates"), h("th", { class: "r" }, "Malformed"), h("th", { class: "r" }, "Unsupported"), h("th", { class: "r" }, "Lines"))),
-              h("tbody", {}, sum.lists.map((l) => h("tr", {}, h("td", {}, l.name), h("td", { class: "r cy" }, fmt(l.report.rules)), h("td", { class: "r" }, fmt(l.report.duplicates)),
-                h("td", { class: "r" }, fmt(l.report.malformed)), h("td", { class: "r" }, fmt(l.report.unsupported)), h("td", { class: "r" }, fmt(l.report.lines)))))))
-          : h("p", { class: "empty" }, "No lists are loaded. Add a [[filter.lists]] entry to /etc/aerolith/aerolith.toml and restart the service."),
-        h("p", { class: "note" }, "Downloading lists from the internet, scheduled updates and restoring earlier versions are not available yet. Lists are read from local files.")),
+      head("Blocklist Sources", `${fmt(sum.blocked_domains)} domains are blocked. Lists added here are downloaded over HTTPS, checked, and updated every day; if an update fails the previous copy stays in use.`, refresh),
+      card("Your lists", null, rows.length
+        ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "List"), h("th", { class: "r" }, "Rules"), h("th", {}, "Updated"), h("th", {}, "State"), h("th", {}))), h("tbody", {}, rows)))
+        : h("p", { class: "empty" }, "No lists yet. Add one below — the recommended list is a good start."), msg),
+      h("div", { class: "section" }, card("Add lists", "Popular lists", listPicker(st, reload))),
+    ];
+  },
+
+  async settings() {
+    const st = await api("/settings");
+    return [
+      head("Settings", "Changes are checked before they are applied and recorded in the activity log."),
+      card("DNS server", "Where AEROLITH answers DNS queries", dnsPicker(st, () => render(true))),
+      h("div", { class: "section" }, card("Web interface", "Where this page is served", webPicker(st))),
+      h("p", { class: "note" }, `Settings made here are stored in ${st.settings_file} on top of the configuration file. Delete that file and restart the service to go back to the file's values.`),
     ];
   },
 
@@ -248,6 +282,105 @@ const SCREENS = {
   },
 };
 
+function ago(ts) {
+  const s = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+  return s < 90 ? "just now" : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`;
+}
+const hostPort = (ip, port) => (String(ip).includes(":") ? `[${ip}]:${port}` : `${ip}:${port}`);
+const ipOf = (a) => String(a).replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+
+// Checkboxes for the addresses DNS listens on; applied immediately by the service.
+function dnsPicker(st, onSaved, label) {
+  const current = new Set(st.dns_listen.map(ipOf));
+  const port = h("input", { type: "number", min: "1", max: "65535", value: String((st.dns_listen[0] || ":53").split(":").pop()), class: "port", "aria-label": "Port" });
+  const opts = [{ name: "This server only", ip: "127.0.0.1" }, ...st.interfaces];
+  const boxes = opts.map((o) => {
+    const cb = h("input", { type: "checkbox", value: o.ip, checked: current.has(o.ip) || null });
+    return h("label", { class: "opt" }, cb, h("span", {}, h("b", {}, o.ip), h("small", {}, o.ip === "127.0.0.1" ? "Programs on this server (always recommended)" : `Network interface ${o.name}` + (String(o.ip).includes(":") ? " (IPv6)" : ""))));
+  });
+  const msg = h("p", { role: "status" });
+  const save = h("button", { type: "submit", class: label ? "next" : null }, label || "Apply");
+  async function submit(ev) {
+    ev.preventDefault(); msg.className = ""; msg.textContent = "";
+    const listen = boxes.map((b) => b.querySelector("input")).filter((c) => c.checked).map((c) => hostPort(c.value, port.value));
+    if (!listen.length) { msg.className = "err"; msg.textContent = "Choose at least one address."; return; }
+    save.disabled = true;
+    try { await api("/settings/dns", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ listen }) }); msg.className = "ok-text"; msg.textContent = "Applied. DNS now listens on " + listen.join(", ") + "."; if (onSaved) setTimeout(onSaved, 900); }
+    catch (e) { msg.className = "err"; msg.textContent = e.message; }
+    save.disabled = false;
+  }
+  return h("form", { class: "stack", onsubmit: submit },
+    h("div", { class: "opts" }, boxes),
+    h("label", { class: "inline-label" }, "Port", port, h("small", {}, "Devices and routers expect 53.")),
+    !st.interfaces.length ? h("p", { class: "note" }, "No network interfaces were found besides loopback.") : null,
+    h("div", {}, save), msg);
+}
+
+// Address of the web interface; the service restarts to apply it.
+function webPicker(st) {
+  const cur = String(st.web_listen);
+  const sel = h("select", { "aria-label": "Address" },
+    [["127.0.0.1", "This server only (127.0.0.1)"], ...st.interfaces.filter((i) => !String(i.ip).includes(":")).map((i) => [i.ip, `${i.ip} (${i.name})`]), ["0.0.0.0", "All interfaces (0.0.0.0)"]]
+      .map(([v, t]) => h("option", { value: v, selected: ipOf(cur) === v || null }, t)));
+  const port = h("input", { type: "number", min: "1", max: "65535", value: cur.split(":").pop(), class: "port", "aria-label": "Port" });
+  const msg = h("p", { role: "status" });
+  async function submit(ev) {
+    ev.preventDefault(); msg.className = ""; msg.textContent = "";
+    const listen = hostPort(sel.value, port.value);
+    if (sel.value === "127.0.0.1" && location.hostname !== "127.0.0.1" && location.hostname !== "localhost"
+      && !confirm("Only programs on the server itself will reach the web interface. You will lose access from this computer. Continue?")) return;
+    try {
+      const r = await api("/settings/web", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ listen }) });
+      const host = sel.value === "0.0.0.0" ? location.hostname : sel.value;
+      const url = `${r.scheme}://${host.includes(":") ? `[${host}]` : host}:${port.value}/`;
+      msg.className = "ok-text";
+      msg.replaceChildren("Saved. The service is restarting; opening ", h("a", { href: url }, url), " in a few seconds (accept the certificate warning if the browser shows one).");
+      setTimeout(() => { location.href = url; }, 6000);
+    } catch (e) { msg.className = "err"; msg.textContent = e.message; }
+  }
+  return h("form", { class: "stack", onsubmit: submit },
+    h("div", { class: "row" }, h("label", {}, "Address", sel), h("label", {}, "Port", port)),
+    h("p", { class: "note" }, `Now: ${st.tls === "off" ? "http" : "https"}://${cur}/. Any address other than 127.0.0.1 is served over HTTPS with a self-signed certificate and is only reachable from private networks.`),
+    h("div", {}, h("button", { type: "submit" }, "Save and restart")), msg);
+}
+
+// Catalog checkboxes plus "add by address".
+function listPicker(st, onAdded, preselect, label) {
+  const msg = h("div", { class: "progress", role: "status" });
+  const items = st.catalog.map((c) => {
+    const cb = h("input", { type: "checkbox", value: c.url, checked: c.added || (preselect && c.recommended) || null, disabled: c.added || null });
+    return h("label", { class: "opt" }, cb, h("span", {}, h("b", {}, c.name, c.recommended ? h("span", { class: "tag cy" }, "Recommended") : null, c.added ? h("span", { class: "tag ok" }, "Added") : null), h("small", {}, c.description)));
+  });
+  const add = h("button", { type: "button", onclick: async () => {
+    const chosen = items.map((l) => l.querySelector("input")).filter((c) => c.checked && !c.disabled);
+    if (!chosen.length) { if (label && onAdded) onAdded(true); else msg.textContent = "Nothing selected."; return; }
+    add.disabled = true; msg.replaceChildren();
+    let allOk = true;
+    for (const c of chosen) {
+      const item = st.catalog.find((x) => x.url === c.value);
+      const line = h("p", {}, `Downloading ${item.name}…`); msg.append(line);
+      try { const r = await post("/lists", { name: item.name, url: item.url }); line.className = "ok-text"; line.textContent = `${item.name}: ${fmt(r.report.rules)} rules added.`; c.disabled = true; }
+      catch (e) { allOk = false; line.className = "err"; line.textContent = `${item.name}: ${e.message}`; }
+    }
+    add.disabled = false;
+    if (onAdded && (allOk || !label)) setTimeout(() => onAdded(allOk), 1200);
+  } }, label || "Add selected");
+  if (label) add.className = "next";
+  const url = h("input", { type: "text", placeholder: "https://example.com/blocklist.txt", "aria-label": "List address", spellcheck: "false" });
+  const name = h("input", { type: "text", placeholder: "Name (optional)", "aria-label": "List name" });
+  async function addUrl(ev) {
+    ev.preventDefault(); msg.replaceChildren(h("p", {}, "Downloading…"));
+    try { const r = await post("/lists", { name: name.value, url: url.value }); msg.replaceChildren(h("p", { class: "ok-text" }, `${r.list.name}: ${fmt(r.report.rules)} rules added.`)); url.value = name.value = ""; if (onAdded) setTimeout(onAdded, 1500); }
+    catch (e) { msg.replaceChildren(h("p", { class: "err" }, e.message)); }
+  }
+  return h("div", {},
+    h("div", { class: "opts" }, items), h("div", { class: "btn-row" }, add),
+    h("p", { class: "eyebrow section-gap" }, "Or add a list by its address"),
+    h("form", { class: "inline", onsubmit: addUrl }, url, name, h("button", { type: "submit", class: "quiet" }, "Add")),
+    h("p", { class: "note" }, "Accepted formats: hosts files, plain domain lists and AdGuard DNS syntax (||example.com^). Only https:// addresses."),
+    msg);
+}
+
 function check(state, title, detail) {
   const cls = state === true ? "ok" : state === false ? "bad" : "";
   return h("li", {}, h("i", { class: cls, "aria-hidden": "true" }, state === true ? "✓" : state === false ? "!" : "–"), h("div", {}, h("b", {}, title), h("span", {}, detail)));
@@ -284,7 +417,7 @@ function loginScreen() {
 }
 
 function steps(active) {
-  const names = ["Welcome", "Administrator", "Your devices", "Done"];
+  const names = ["Welcome", "Administrator", "Network", "Blocklists", "Devices", "Done"];
   return h("ol", { class: "steps", "aria-label": "Setup progress" }, names.map((n, i) =>
     h("li", { class: i < active ? "done" : i === active ? "now" : null, "aria-current": i === active ? "step" : null }, n)));
 }
@@ -298,12 +431,14 @@ async function setupScreen() {
     return gate("Setup is closed", "No administrator password exists yet, but first-run setup is not open. Restart the service to get a new setup code:",
       h("pre", { class: "code" }, "sudo systemctl restart aerolith\nsudo cat /var/lib/aerolith/setup-code"));
   }
-  return wizard(0, "Welcome to AEROLITH", "This assistant takes about a minute. You will create the administrator password and see how to point your devices at this DNS server.",
+  return wizard(0, "Welcome to AEROLITH", "This assistant takes about two minutes. Everything can be changed later in Settings and Blocklist Sources.",
     h("ul", { class: "checks" },
       check(true, "DNS server is running", "Answering queries and caching them"),
-      check(null, "Administrator password", "Next step"),
-      check(null, "Your devices", "Use this server for DNS on your router or on each device")),
-    h("button", { type: "button", class: "next", onclick: () => document.getElementById("main").replaceChildren(...adminStep()) }, "Get started"));
+      check(null, "Administrator password", "Protects this page"),
+      check(null, "Network", "Choose where your devices reach the DNS server"),
+      check(null, "Blocklists", "Choose what to block: ads, trackers, malware"),
+      check(null, "Your devices", "Point your router or devices at this server")),
+    h("button", { type: "button", class: "next", onclick: () => show(async () => adminStep()) }, "Get started"));
 }
 
 function adminStep() {
@@ -316,7 +451,7 @@ function adminStep() {
     if (pw.value !== pw2.value) { msg.textContent = "The passwords do not match."; pw2.select(); return; }
     try {
       await post("/auth/setup", { code: code.value, password: pw.value });
-      document.getElementById("main").replaceChildren(...(await devicesStep()));
+      document.getElementById("main").replaceChildren(...(await networkStep()));
     } catch (e) { msg.textContent = e.message; }
   }
   setTimeout(() => code.focus(), 0);
@@ -324,6 +459,21 @@ function adminStep() {
     h("form", { class: "stack", onsubmit: submit },
       h("label", {}, "Setup code", code), h("label", {}, "New password (at least 10 characters)", pw), h("label", {}, "Repeat password", pw2),
       h("button", { type: "submit" }, "Create password")), msg);
+}
+
+const show = async (step) => { document.getElementById("main").replaceChildren(...(await step())); window.scrollTo(0, 0); };
+
+async function networkStep() {
+  const st = await api("/settings");
+  return wizard(2, "Where should DNS listen?", "Tick the address your devices use to reach this server. Usually that is the LAN address, together with 127.0.0.1 for the server itself.",
+    dnsPicker(st, () => show(listsStep), "Save and continue"));
+}
+
+async function listsStep() {
+  const st = await api("/settings");
+  return wizard(3, "Choose blocklists", "Lists decide which domains are blocked. Start with the recommended one; you can add or remove lists at any time.",
+    listPicker(st, () => show(devicesStep), true, "Add selected and continue"),
+    h("p", { class: "note" }, h("a", { href: "#", onclick: (ev) => { ev.preventDefault(); show(devicesStep); } }, "Skip this step")));
 }
 
 async function devicesStep() {
@@ -341,13 +491,14 @@ async function devicesStep() {
         h("dt", {}, "iPhone / iPad"), h("dd", {}, "Settings → Wi-Fi → (i) → Configure DNS → Manual"),
         h("dt", {}, "Check it works"), h("dd", {}, "nslookup example.com " + ips[0]))]
     : [h("p", {}, "DNS currently listens only on this server itself (" + (sys.dns_listen || []).join(", ") + "), so other devices cannot use it yet."),
-      h("p", { class: "note" }, "To serve your network, add the server's LAN address to [dns] listen in /etc/aerolith/aerolith.toml and restart the service. Choosing this from the browser is not available yet.")];
-  return wizard(2, "Point your devices at AEROLITH", "Devices use AEROLITH once their DNS server is this machine. Changing it on the router covers every device at once.",
-    ...body, h("button", { type: "button", class: "next", onclick: () => document.getElementById("main").replaceChildren(...doneStep()) }, "Continue"));
+      h("p", { class: "note" }, "Go back and tick the server's LAN address, or do it later in Settings."),
+      h("button", { type: "button", class: "quiet", onclick: () => show(networkStep) }, "Back to Network")];
+  return wizard(4, "Point your devices at AEROLITH", "Devices use AEROLITH once their DNS server is this machine. Changing it on the router covers every device at once.",
+    ...body, h("button", { type: "button", class: "next", onclick: () => show(async () => doneStep()) }, "Continue"));
 }
 
 function doneStep() {
-  return wizard(3, "All set", "AEROLITH is protecting the devices that use it. The dashboard shows every query as it happens.",
+  return wizard(5, "All set", "AEROLITH is protecting the devices that use it. The dashboard shows every query as it happens.",
     h("button", { type: "button", class: "next", onclick: () => { location.hash = "#overview"; render(false); } }, "Open the dashboard"));
 }
 

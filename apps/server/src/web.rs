@@ -61,13 +61,25 @@ pub async fn private_clients_only(req: Request<axum::body::Body>, next: Next) ->
 mod tests {
     #[test]
     fn ui_references_only_local_assets() {
+        // Ways a page can load something from another host. (Plain text such as an example
+        // address in a placeholder is fine; the CSP `default-src 'self'` enforces this as well.)
+        let loaders = [
+            "src=\"http",
+            "href=\"http",
+            "url(http",
+            "url(\"http",
+            "url('http",
+            "@import",
+            "fetch(\"http",
+            "fetch('http",
+            "fetch(`http",
+            "import(\"http",
+        ];
         for f in [super::INDEX, super::APP_JS, super::APP_CSS] {
-            // The SVG namespace is an identifier, not a request.
-            let f = f.replace("\"http://www.w3.org/2000/svg\"", "");
-            assert!(
-                !f.contains("http://") && !f.contains("https://"),
-                "web UI must not load external resources"
-            );
+            for l in loaders {
+                assert!(!f.contains(l), "web UI must not load external resources ({l})");
+            }
         }
+        assert!(super::APP_JS.contains("fetch(\"/api/v1\""), "API calls stay on this origin");
     }
 }
