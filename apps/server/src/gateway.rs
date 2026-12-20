@@ -284,11 +284,11 @@ pub fn plan(
                 "why": "Changing queues needs the Linux permission CAP_NET_ADMIN. The service does not have it today, and AEROLITH will not grant it to itself.",
                 "done": net_admin,
                 "you_run": [
-                    "sudo systemctl edit aerolith",
-                    "   (add these lines, save, then:)  [Service]\\nAmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN\\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN",
-                    "sudo systemctl restart aerolith"
+                    "sudo mkdir -p /etc/systemd/system/aerolith.service.d",
+                    "printf '[Service]\\nAmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN\\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN\\n' | sudo tee /etc/systemd/system/aerolith.service.d/net-admin.conf",
+                    "sudo systemctl daemon-reload && sudo systemctl restart aerolith"
                 ],
-                "undo": "sudo systemctl revert aerolith && sudo systemctl restart aerolith",
+                "undo": "sudo rm /etc/systemd/system/aerolith.service.d/net-admin.conf && sudo systemctl daemon-reload && sudo systemctl restart aerolith",
                 "can_apply": false
             },
             {
@@ -369,6 +369,15 @@ mod tests {
     fn plan_never_offers_the_permission_step_as_a_button() {
         let p = plan("eth0", Some(15), Some(15), &["eth0".into()], None, None);
         assert_eq!(p["steps"][0]["can_apply"], false);
+        // Each line is a command that can be pasted as it is (no prose, no literal "\\n" for the user to expand).
+        let lines: Vec<&str> = p["steps"][0]["you_run"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(lines.iter().all(|l| l.starts_with("sudo") || l.starts_with("printf")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("CAP_NET_ADMIN") && l.contains("tee")));
         assert_eq!(p["steps"][2]["can_apply"], false); // no pilot chosen
     }
 
