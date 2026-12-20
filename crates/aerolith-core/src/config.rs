@@ -21,6 +21,16 @@ pub struct Config {
 pub enum UpstreamProtocol {
     Udp,
     Tcp,
+    /// DNS over TLS (port 853). Needs `tls_name`.
+    Dot,
+    /// DNS over HTTPS (HTTP/2, port 443). Needs `tls_name`.
+    Doh,
+}
+
+impl UpstreamProtocol {
+    pub fn encrypted(self) -> bool {
+        matches!(self, Self::Dot | Self::Doh)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -30,6 +40,24 @@ pub struct UpstreamConfig {
     pub address: SocketAddr,
     #[serde(default = "default_protocol")]
     pub protocol: UpstreamProtocol,
+    /// Server name checked against the certificate (DoT/DoH), e.g. `cloudflare-dns.com`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_name: Option<String>,
+    /// DoH path, default `/dns-query`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doh_path: Option<String>,
+}
+
+impl UpstreamConfig {
+    pub fn plain(name: impl Into<String>, address: SocketAddr, protocol: UpstreamProtocol) -> Self {
+        Self {
+            name: name.into(),
+            address,
+            protocol,
+            tls_name: None,
+            doh_path: None,
+        }
+    }
 }
 fn default_protocol() -> UpstreamProtocol {
     UpstreamProtocol::Udp
@@ -58,28 +86,24 @@ pub struct DnsConfig {
     pub block_mode: BlockMode,
     /// TTL used for synthesized block answers.
     pub block_ttl: u32,
+    /// Addresses (usually port 853) that serve DNS over TLS to your own devices. Needs `api.tls`
+    /// (the web interface certificate is used). Empty = off. Private-network clients only.
+    pub dot_listen: Vec<SocketAddr>,
 }
 impl Default for DnsConfig {
     fn default() -> Self {
         Self {
             listen: vec!["127.0.0.1:15353".parse().unwrap()],
             upstreams: vec![
-                UpstreamConfig {
-                    name: "Cloudflare".into(),
-                    address: "1.1.1.1:53".parse().unwrap(),
-                    protocol: UpstreamProtocol::Udp,
-                },
-                UpstreamConfig {
-                    name: "Quad9".into(),
-                    address: "9.9.9.9:53".parse().unwrap(),
-                    protocol: UpstreamProtocol::Udp,
-                },
+                UpstreamConfig::plain("Cloudflare", "1.1.1.1:53".parse().unwrap(), UpstreamProtocol::Udp),
+                UpstreamConfig::plain("Quad9", "9.9.9.9:53".parse().unwrap(), UpstreamProtocol::Udp),
             ],
             upstream_timeout_ms: 2000,
             failure_threshold: 3,
             recovery_secs: 30,
             block_mode: BlockMode::NullIp,
             block_ttl: 60,
+            dot_listen: vec![],
         }
     }
 }
@@ -106,6 +130,12 @@ pub struct CacheConfig {
     pub max_ttl: u32,
     /// Utilisation thresholds in percent: purge expired / evict / intensive.
     pub thresholds: [u8; 3],
+    /// Refresh popular names in the background shortly before they expire, so they are always
+    /// answered from the cache.
+    pub prefetch: bool,
+    /// RFC 8767 serve-stale: when every upstream fails, answer with an expired record (TTL 30 s)
+    /// that expired at most this many seconds ago. 0 disables it.
+    pub serve_stale_secs: u32,
 }
 impl Default for CacheConfig {
     fn default() -> Self {
@@ -115,6 +145,8 @@ impl Default for CacheConfig {
             max_entries: None,
             max_ttl: 86_400,
             thresholds: [70, 85, 95],
+            prefetch: true,
+            serve_stale_secs: 86_400,
         }
     }
 }
@@ -139,6 +171,8 @@ pub struct FilterConfig {
     pub lists: Vec<ListSource>,
     pub allow: Vec<String>,
     pub deny: Vec<String>,
+    /// Your own rules, one per line (domains, wildcards, regular expressions, exceptions).
+    pub custom: String,
 }
 
 // Filtering is the product's purpose: on unless the configuration turns it off.
@@ -149,6 +183,7 @@ impl Default for FilterConfig {
             lists: vec![],
             allow: vec![],
             deny: vec![],
+            custom: String::new(),
         }
     }
 }
@@ -170,6 +205,8 @@ pub struct ApiConfig {
     /// Accept connections from public (non-private) IP addresses. Off: only loopback, RFC 1918,
     /// CGNAT, link-local and IPv6 ULA clients may connect.
     pub allow_public_clients: bool,
+    /// Serve DNS over HTTPS at `/dns-query` on the web interface address (needs `tls`).
+    pub doh: bool,
 }
 impl Default for ApiConfig {
     fn default() -> Self {
@@ -182,6 +219,7 @@ impl Default for ApiConfig {
             tls_cert: None,
             tls_key: None,
             allow_public_clients: false,
+            doh: true,
         }
     }
 }
@@ -256,6 +294,18 @@ impl Config {
         if self.dns.listen.is_empty() {
             return bad("dns.listen must contain at least one address");
         }
+        for u in &self.dns.upstreams {
+            if u.protocol.encrypted()
+                && u.tls_name
+                    .as_deref()
+                    .is_none_or(|n| n.is_empty() || n.contains(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-')))
+            {
+                return Err(Error::Config(format!(
+                    "upstream {}: DoT/DoH needs a valid tls_name (the certificate's host name)",
+                    u.name
+                )));
+            }
+        }
         if self.dns.upstreams.is_empty() {
             return bad("dns.upstreams must contain at least one upstream");
         }
@@ -286,6 +336,9 @@ impl Config {
                 return bad("api.require_auth must be true when api.listen is not a loopback address");
             }
         }
+        if !self.dns.dot_listen.is_empty() && (!self.api.enabled || self.api.tls == TlsMode::Off) {
+            return bad("dns.dot_listen needs the web interface with api.tls = \"self_signed\" or \"custom\" (its certificate is used for DNS over TLS)");
+        }
         if self.api.tls == TlsMode::Custom && (self.api.tls_cert.is_none() || self.api.tls_key.is_none()) {
             return bad("api.tls = \"custom\" needs api.tls_cert and api.tls_key");
         }
@@ -296,6 +349,17 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encrypted_upstreams_need_a_certificate_name() {
+        let mut cfg = Config::default();
+        let mut u = UpstreamConfig::plain("x", "1.1.1.1:853".parse().unwrap(), UpstreamProtocol::Dot);
+        cfg.dns.upstreams = vec![u.clone()];
+        assert!(cfg.validate().is_err());
+        u.tls_name = Some("cloudflare-dns.com".into());
+        cfg.dns.upstreams = vec![u];
+        assert!(cfg.validate().is_ok());
+    }
 
     #[test]
     fn defaults_are_valid() {
@@ -314,6 +378,12 @@ mod tests {
         let cfg = Config::from_toml_str(include_str!("../../../installers/linux/aerolith.toml")).unwrap();
         assert!(cfg.api.listen.ip().is_loopback());
         assert_eq!(cfg.storage.data_dir, std::path::PathBuf::from("/var/lib/aerolith"));
+    }
+
+    #[test]
+    fn dot_needs_tls() {
+        assert!(Config::from_toml_str("[dns]\ndot_listen = [\"127.0.0.1:853\"]\n").is_err());
+        assert!(Config::from_toml_str("[dns]\ndot_listen = [\"127.0.0.1:853\"]\n[api]\ntls = \"self_signed\"\n").is_ok());
     }
 
     #[test]

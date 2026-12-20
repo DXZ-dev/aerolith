@@ -8,6 +8,21 @@ use axum::Router;
 const INDEX: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
 const APP_CSS: &str = include_str!("../web/app.css");
+const LOGO: &str = include_str!("../web/logo.svg");
+
+/// Developer aid: with AEROLITH_WEB_DIR set, the interface files are read from that folder on every
+/// request, so a design change shows after a reload without rebuilding.
+fn dev_file(name: &str) -> Option<String> {
+    let dir = std::env::var_os("AEROLITH_WEB_DIR")?;
+    std::fs::read_to_string(std::path::Path::new(&dir).join(name)).ok()
+}
+
+fn asset_named(name: &'static str, body: &'static str, ctype: &'static str) -> Response {
+    match dev_file(name) {
+        Some(text) => ([(header::CONTENT_TYPE, ctype), (header::CACHE_CONTROL, "no-store")], text).into_response(),
+        None => asset(body, ctype),
+    }
+}
 
 fn asset(body: &'static str, ctype: &'static str) -> Response {
     ([(header::CONTENT_TYPE, ctype), (header::CACHE_CONTROL, "no-cache")], body).into_response()
@@ -15,9 +30,17 @@ fn asset(body: &'static str, ctype: &'static str) -> Response {
 
 pub fn routes() -> Router {
     Router::new()
-        .route("/", get(|| async { asset(INDEX, "text/html; charset=utf-8") }))
-        .route("/app.js", get(|| async { asset(APP_JS, "text/javascript; charset=utf-8") }))
-        .route("/app.css", get(|| async { asset(APP_CSS, "text/css; charset=utf-8") }))
+        .route("/", get(|| async { asset_named("index.html", INDEX, "text/html; charset=utf-8") }))
+        .route(
+            "/app.js",
+            get(|| async { asset_named("app.js", APP_JS, "text/javascript; charset=utf-8") }),
+        )
+        .route("/logo.svg", get(|| async { asset(LOGO, "image/svg+xml") }))
+        .route("/favicon.svg", get(|| async { asset(LOGO, "image/svg+xml") }))
+        .route(
+            "/app.css",
+            get(|| async { asset_named("app.css", APP_CSS, "text/css; charset=utf-8") }),
+        )
 }
 
 /// Security headers for every response (UI and API). The UI loads nothing from other origins.

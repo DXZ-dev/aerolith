@@ -18,6 +18,8 @@ tracing.workspace = true
 argon2 = "0.5"
 rand = "0.9"
 sha2 = "0.10"
+sha1 = "0.10"
+hmac = "0.12"
 parking_lot.workspace = true
 
 [dev-dependencies]

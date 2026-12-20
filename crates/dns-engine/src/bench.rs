@@ -26,6 +26,11 @@ pub const TEST_NAMES: &[&str] = &[
 pub struct BenchResult {
     pub name: String,
     pub address: std::net::SocketAddr,
+    pub protocol: aerolith_core::config::UpstreamProtocol,
+    pub tls_name: Option<String>,
+    /// Whether the resolver validates DNSSEC: `Some(true)` when it flags a signed domain as
+    /// authentic (AD) and refuses a deliberately broken one; `None` when it was not tested.
+    pub dnssec: Option<bool>,
     pub samples: usize,
     pub successes: usize,
     pub success_rate: f64,
@@ -82,6 +87,9 @@ fn summarize(cfg: UpstreamConfig, samples: usize, times: Vec<f64>) -> BenchResul
     BenchResult {
         name: cfg.name,
         address: cfg.address,
+        protocol: cfg.protocol,
+        tls_name: cfg.tls_name,
+        dnssec: None,
         samples,
         successes,
         success_rate,
@@ -92,10 +100,45 @@ fn summarize(cfg: UpstreamConfig, samples: usize, times: Vec<f64>) -> BenchResul
     }
 }
 
+/// Does the resolver validate DNSSEC? Asks for a signed name with the DO bit (a validating
+/// resolver sets AD) and for `dnssec-failed.org`, whose signatures are broken on purpose (a
+/// validating resolver answers SERVFAIL). `None` if the resolver answered neither question.
+pub async fn dnssec_support(cfg: UpstreamConfig, timeout: Duration) -> Option<bool> {
+    use hickory_proto::op::Edns;
+    let up = Upstream::new(cfg);
+    let mk = |name: &str| {
+        let mut m = query(name, rand::random())?;
+        let mut e = Edns::new();
+        e.set_dnssec_ok(true);
+        e.set_max_payload(1232);
+        m.set_edns(e);
+        Some(m)
+    };
+    let signed = up.exchange(&mk("cloudflare.com")?, timeout).await.ok();
+    let broken = up.exchange(&mk("dnssec-failed.org")?, timeout).await.ok();
+    if signed.is_none() && broken.is_none() {
+        return None;
+    }
+    let ad = signed.is_some_and(|m| m.authentic_data());
+    let refuses = broken.is_some_and(|m| m.response_code() == ResponseCode::ServFail);
+    Some(ad && refuses)
+}
+
 /// Benchmarks every resolver concurrently (each one sequentially, so they do not disturb their own
 /// timings). Results are sorted best first; resolvers without a score come last.
 pub async fn benchmark(targets: Vec<UpstreamConfig>, rounds: usize, timeout: Duration) -> Vec<BenchResult> {
-    let tasks: Vec<_> = targets.into_iter().map(|t| tokio::spawn(bench_one(t, rounds, timeout))).collect();
+    let tasks: Vec<_> = targets
+        .into_iter()
+        .map(|t| {
+            tokio::spawn(async move {
+                let mut r = bench_one(t.clone(), rounds, timeout).await;
+                if r.score.is_some() {
+                    r.dnssec = dnssec_support(t, timeout).await;
+                }
+                r
+            })
+        })
+        .collect();
     let mut out = vec![];
     for t in tasks {
         if let Ok(r) = t.await {
@@ -116,11 +159,7 @@ mod tests {
     use super::*;
 
     fn cfg() -> UpstreamConfig {
-        UpstreamConfig {
-            name: "t".into(),
-            address: "127.0.0.1:53".parse().unwrap(),
-            protocol: aerolith_core::config::UpstreamProtocol::Udp,
-        }
+        UpstreamConfig::plain("t", "127.0.0.1:53".parse().unwrap(), aerolith_core::config::UpstreamProtocol::Udp)
     }
 
     #[test]

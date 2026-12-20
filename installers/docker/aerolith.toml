@@ -1,0 +1,70 @@
+# AEROLITH Server configuration (/etc/aerolith/aerolith.toml).
+# Validate after editing:  sudo -u aerolith /opt/aerolith/bin/aerolithd --config /etc/aerolith/aerolith.toml --check-config
+# Apply:                   sudo systemctl restart aerolith
+
+[dns]
+# Loopback only by default: AEROLITH never takes over your network's DNS without you deciding to.
+# To serve the LAN, add this machine's LAN address, e.g. "192.168.1.10:53", then point your router's
+# DHCP DNS setting (or individual devices) at it. See docs/NETWORK_ARCHITECTURE.md.
+listen = ["127.0.0.1:5353"]  # change to your LAN address:53 to serve devices (needs the container to run as root or an ambient bind capability)
+upstream_timeout_ms = 2000
+failure_threshold = 3
+recovery_secs = 30
+block_mode = "null_ip"
+block_ttl = 60
+
+[[dns.upstreams]]
+name = "Cloudflare"
+address = "1.1.1.1:53"
+protocol = "udp"
+
+[[dns.upstreams]]
+name = "Quad9"
+address = "9.9.9.9:53"
+protocol = "udp"
+
+[cache]
+enabled = true
+profile = "server"
+max_ttl = 86400
+thresholds = [70, 85, 95]
+
+[filter]
+enabled = true
+allow = []
+deny = []
+# Lists are local files. Example:
+# [[filter.lists]]
+# name = "StevenBlack"
+# path = "/var/lib/aerolith/lists/stevenblack.hosts"
+
+[api]
+enabled = true
+# Web interface + API. Loopback by default (use an SSH tunnel: ssh -L 8053:127.0.0.1:8053 user@server).
+# To open it from your LAN, listen on this machine's LAN address and enable TLS, e.g.:
+#   listen = "192.168.1.10:8053"
+#   tls = "self_signed"      # certificate generated once in /var/lib/aerolith/tls; or "custom" + tls_cert/tls_key
+# Plain http:// requests on the same port are redirected to https://.
+listen = "127.0.0.1:8053"
+tls = "off"
+# Only clients from private networks (192.168.x, 10.x, 172.16-31.x, fd00::/8...) may connect.
+allow_public_clients = false
+# Login is required. The password is created in the browser on first use (setup code from the
+# installer); it can also be set with:
+#   sudo -u aerolith /opt/aerolith/bin/aerolithd --config /etc/aerolith/aerolith.toml set-admin-password
+require_auth = true
+# A login stays valid for this many hours without use; every visit extends it (max 720 = 30 days).
+session_hours = 720
+
+[storage]
+data_dir = "/var/lib/aerolith"
+
+[logging]
+level = "info"
+json = false
+query_log = false
+
+[updates]
+github_owner = "DXZ-dev"
+github_repo = "aerolith"
+auto_check = false

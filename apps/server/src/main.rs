@@ -8,8 +8,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod bloat;
 mod control;
+mod doh;
+mod gateway;
+mod health;
 mod insight;
+mod netcheck;
 mod tls;
 mod web;
 
@@ -126,6 +131,7 @@ async fn main() -> Result<()> {
     }
     logging::init(&base.logging);
     tracing::info!(version = aerolith_core::VERSION, "starting aerolithd");
+    control::backup::apply_pending_restore(&base.storage.data_dir);
     let (settings, mut cfg) = effective(&base);
 
     if !cfg.api.require_auth {
@@ -177,11 +183,37 @@ async fn main() -> Result<()> {
         info.clone(),
         cfg.api.listen,
     )?;
+    let _warm = resolver.spawn_keep_warm();
     let updater = control::spawn_list_updater(ctl.clone());
     let background = control::spawn_background(ctl.clone());
 
+    let tls_files = if cfg.api.enabled {
+        tls::prepare(&cfg.api, &cfg.storage.data_dir).context("preparing TLS")?
+    } else {
+        None
+    };
+
+    // DNS over TLS for your own devices (same certificate as the web interface).
+    let _dot = match (&tls_files, cfg.dns.dot_listen.is_empty()) {
+        (Some(f), false) => {
+            let conf = tls::server_config(f).context("DNS over TLS certificate")?;
+            Some(
+                dns_engine::server::DotServer::start(resolver.clone(), &cfg.dns.dot_listen, conf, tls::is_private_client)
+                    .await
+                    .context("binding DNS over TLS listeners")?,
+            )
+        }
+        _ => None,
+    };
+    let encrypted_status = serde_json::json!({
+        "doh": { "enabled": cfg.api.doh && tls_files.is_some(), "path": "/dns-query", "listen": cfg.api.listen.to_string() },
+        "dot": { "listening": _dot.as_ref().map(|d| d.addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>()).unwrap_or_default() },
+        "certificate": { "mode": cfg.api.tls, "file": tls_files.as_ref().map(|f| f.cert.display().to_string()), "names": std::fs::read_to_string(cfg.storage.data_dir.join("tls").join("names")).ok().map(|n| n.lines().map(str::to_string).collect::<Vec<_>>()) },
+        "server_ips": if_addrs::get_if_addrs().unwrap_or_default().into_iter().filter(|i| !i.is_loopback()).filter_map(|i| match i.ip() { std::net::IpAddr::V4(v) if v.is_private() => Some(v.to_string()), _ => None }).collect::<Vec<_>>(),
+    });
+    let cert_file = tls_files.as_ref().map(|f| f.cert.clone());
+
     let api_task = if cfg.api.enabled {
-        let tls_files = tls::prepare(&cfg.api, &cfg.storage.data_dir).context("preparing TLS")?;
         let auth = Arc::new(
             shared_api::auth::Auth::new(cfg.api.require_auth, cfg.api.session_hours, tls_files.is_some()).with_storage(storage.clone()),
         );
@@ -204,8 +236,12 @@ async fn main() -> Result<()> {
             info: info.clone(),
         };
         let mut app = shared_api::router(state.clone())
-            .merge(control::routes(ctl.clone(), state))
+            .merge(control::routes(ctl.clone(), state.clone()))
+            .merge(doh::admin_routes(encrypted_status, cert_file, state))
             .merge(web::routes());
+        if cfg.api.doh && tls_files.is_some() {
+            app = app.merge(doh::public_routes(resolver.clone()));
+        }
         if !cfg.api.allow_public_clients {
             app = app.layer(axum::middleware::from_fn(web::private_clients_only));
         }

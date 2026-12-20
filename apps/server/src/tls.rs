@@ -5,6 +5,7 @@ use anyhow::{bail, Context, Result};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub struct TlsFiles {
     pub cert: PathBuf,
     pub key: PathBuf,
@@ -48,6 +49,26 @@ pub fn prepare(api: &ApiConfig, data_dir: &Path) -> Result<Option<TlsFiles>> {
             Ok(Some(files))
         }
     }
+}
+
+/// rustls settings for DNS over TLS, from the same certificate as the web interface.
+pub fn server_config(files: &TlsFiles) -> Result<std::sync::Arc<rustls::ServerConfig>> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let certs = CertificateDer::pem_file_iter(&files.cert)
+        .with_context(|| format!("reading {}", files.cert.display()))?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .context("parsing the certificate")?;
+    let key = PrivateKeyDer::from_pem_file(&files.key).with_context(|| format!("reading {}", files.key.display()))?;
+    let mut cfg = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .context("TLS versions")?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .context("certificate and key do not match")?;
+    cfg.alpn_protocols = vec![b"dot".to_vec()];
+    Ok(std::sync::Arc::new(cfg))
 }
 
 fn generate(dir: &Path, files: &TlsFiles, listen: IpAddr) -> Result<Vec<String>> {

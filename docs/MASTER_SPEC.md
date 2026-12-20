@@ -38,7 +38,7 @@ SQLite stores: config, devices, profiles, DNS/cache stats, blocklist metadata, o
 diagnostics, security events, service state, update history. No unnecessary browsing data.
 
 ## 3. DNS Intelligence
-Providers: Cloudflare, Google, Quad9, OpenDNS, Control D, CleanBrowsing, AdGuard DNS, ISP, custom; show
+Providers: Cloudflare, Google, Quad9, OpenDNS, Control D, CleanBrowsing, ad-filtering public DNS, ISP, custom; show
 their differing privacy/security properties. Protocols: UDP, TCP, DoH, DoT, DoQ where supported.
 Benchmark from the user's network (not geography; consider anycast): min/avg/median/max, jitter,
 timeout rate, availability, reliability across repeats, protocol support, DNSSEC; multiple
@@ -54,8 +54,8 @@ overrides, rewrites, custom upstreams, privacy options, query-logging controls. 
 with Unbound disabled/absent. Document install requirements.
 
 ## 5. Filtering / adblock
-Formats: hosts, domain lists, AdGuard/ABP DNS syntax where compatible, regex where supported.
-Candidate sources (verify before integrating): StevenBlack hosts, HaGeZi, OISD, AdGuard DNS filter,
+Formats: hosts, domain lists, ||domain^ (adblock-style) syntax where compatible, regex where supported.
+Candidate sources (verify before integrating): StevenBlack hosts, HaGeZi, OISD, a DNS-oriented ads filter,
 EasyList (where DNS-compatible), URLhaus. List manager: add/remove/enable/disable/update/schedule, status,
 last update, rule count, blocked count, duplicates, malformed lines, conflicts, false-positive hints,
 failed updates, import/export, restore previous versions. Validate before activation; keep last
@@ -97,7 +97,7 @@ Never silently change gateway settings; provide a guided deployment.
 
 ## 10. Gaming / Streaming / Download intelligence
 Gaming targets: Fortnite, Minecraft, Hytale, Steam, Epic, Riot, Xbox, Discord, user-defined (configurable
-DB). Windows: process + connection info; Linux: traffic observation. Not ports/domains alone. Per-game
+DB). Linux: traffic observation. Not ports/domains alone. Per-game
 monitoring, DNS diagnostics, destination analysis, latency, jitter, loss, route, congestion, stability,
 reports. Never claim to pick a better game server unless the game permits it.
 Streaming targets: YouTube, Netflix, Twitch, Discord streaming, OBS, configurable. Detection,
@@ -165,3 +165,6 @@ without breaking existing functionality. Production requires all of: Windows ins
 Linux install/service, DNS, benchmarking, failover, filtering, cache, devices, classification, adaptive
 profiles, bandwidth (when in path), gaming/streaming/download, diagnostics, secure remote admin, GitHub
 updates, recovery, tests and docs.
+
+
+> **Owner decision 2026-12-20:** the Windows edition (desktop app, service, MSI, Windows updates) is dropped. Every Windows-specific requirement above is void; the product is the Linux server and its web interface.

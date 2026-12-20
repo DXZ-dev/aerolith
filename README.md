@@ -1,11 +1,11 @@
-# AEROLITH
+<p align="center"><img src="docs/assets/logo.svg" alt="AEROLITH logo" width="96"></p>
 
-Network intelligence, DNS protection and adaptive optimization — one ecosystem, two editions:
+<h1 align="center">AEROLITH</h1>
+
+Network intelligence, DNS protection and adaptive optimization for your home or office network:
 
 - **AEROLITH Server** (Linux: Ubuntu 22.04+, Debian 12+) — network-wide DNS, filtering, cache,
   device inventory, diagnostics and (when deployed in the traffic path) bandwidth management.
-- **AEROLITH Desktop** (Windows 10/11 x64) — local DNS protection, diagnostics, activity
-  detection and management of AEROLITH Servers.
 
 > Status: early development. See [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) for what actually
 > works today. Nothing listed as "planned" is implemented yet. The name is provisional.
@@ -16,7 +16,7 @@ lower the ping of an established game connection. AEROLITH reports DNS latency, 
 congestion and Wi‑Fi problems separately and never shows invented measurements.
 
 ## Building from source
-Requirements: Rust stable (1.80+). On Windows the MSVC toolchain.
+Requirements: Rust stable (1.80+).
 
 ```
 cargo build --workspace

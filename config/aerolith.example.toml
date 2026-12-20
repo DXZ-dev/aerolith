@@ -3,6 +3,7 @@
 [dns]
 # Development default avoids needing privileges for port 53.
 listen = ["127.0.0.1:15353"]
+# DNS over TLS for your devices (needs [api] tls): dot_listen = ["192.168.1.10:853"]
 upstream_timeout_ms = 2000
 failure_threshold = 3
 recovery_secs = 30

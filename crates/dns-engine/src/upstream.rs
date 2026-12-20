@@ -39,6 +39,7 @@ struct Health {
 
 pub struct Upstream {
     pub cfg: UpstreamConfig,
+    enc: Option<crate::encrypted::Encrypted>,
     health: Mutex<Health>,
     queries: AtomicU64,
     failures: AtomicU64,
@@ -52,6 +53,8 @@ pub struct UpstreamStatus {
     pub name: String,
     pub address: SocketAddr,
     pub protocol: UpstreamProtocol,
+    pub tls_name: Option<String>,
+    pub doh_path: Option<String>,
     pub healthy: bool,
     pub consecutive_failures: u32,
     pub queries: u64,
@@ -119,6 +122,7 @@ async fn query_tcp(addr: SocketAddr, req: &Message, wire: &[u8], deadline: Durat
 impl Upstream {
     pub fn new(cfg: UpstreamConfig) -> Self {
         Self {
+            enc: crate::encrypted::Encrypted::new(&cfg),
             cfg,
             health: Mutex::default(),
             queries: AtomicU64::new(0),
@@ -138,6 +142,10 @@ impl Upstream {
                 r => r,
             },
             UpstreamProtocol::Tcp => query_tcp(self.cfg.address, req, &wire, deadline).await,
+            UpstreamProtocol::Dot | UpstreamProtocol::Doh => match &self.enc {
+                Some(e) => e.exchange(req, &wire, deadline).await,
+                None => Err(UpstreamError::BadResponse("invalid encrypted upstream (missing or bad tls_name)")),
+            },
         };
         if res.is_ok() {
             self.latency_us_total
@@ -201,33 +209,111 @@ impl UpstreamPool {
         }
     }
 
-    /// Forward `req`, failing over in order. Returns the answer and the upstream index used.
+    /// One attempt against upstream `i`; SERVFAIL counts as a failure. Updates its health.
+    async fn try_one(&self, i: usize, req: &Message) -> Result<Message, UpstreamError> {
+        let u = &self.upstreams[i];
+        let res = match u.exchange(req, self.timeout).await {
+            Ok(m) if m.response_code() == hickory_proto::op::ResponseCode::ServFail => Err(UpstreamError::BadResponse("SERVFAIL")),
+            r => r,
+        };
+        self.record(u, res.is_ok(), Instant::now());
+        if let Err(e) = &res {
+            tracing::debug!(upstream = %u.cfg.name, error = %e, "upstream attempt failed");
+        }
+        res
+    }
+
+    /// Keeps the encrypted connections of the two preferred resolvers open (an idle TLS connection
+    /// is closed by the server after ~10 s, and the next real lookup would pay a new handshake of
+    /// tens of milliseconds). One tiny query for the root name servers; not counted in the stats.
+    pub async fn keep_warm(&self) {
+        use hickory_proto::op::{MessageType, OpCode, Query};
+        use hickory_proto::rr::{Name, RecordType};
+        let mut req = Message::new();
+        req.set_id(rand_id())
+            .set_message_type(MessageType::Query)
+            .set_op_code(OpCode::Query)
+            .set_recursion_desired(true);
+        req.add_query(Query::query(Name::root(), RecordType::NS));
+        for u in self.upstreams.iter().filter(|u| u.enc.is_some()).take(2) {
+            let _ = u.exchange(&req, Duration::from_secs(2)).await;
+        }
+    }
+
+    /// How long to wait for the preferred upstream before also asking the next one: three times
+    /// its usual answer time, between 30 ms and half the timeout (100 ms until it has history).
+    fn hedge_delay(&self, i: usize) -> Duration {
+        let u = &self.upstreams[i];
+        let ok = u.successes.load(Ordering::Relaxed);
+        let base = if ok >= 5 {
+            Duration::from_micros(u.latency_us_total.load(Ordering::Relaxed) / ok * 3)
+        } else {
+            Duration::from_millis(100)
+        };
+        base.clamp(Duration::from_millis(30), (self.timeout / 2).max(Duration::from_millis(30)))
+    }
+
+    /// Forward `req`. The preferred upstream is asked first; when it is slower than usual the next
+    /// healthy one is asked too and the first good answer wins ("hedged" request), so a slow or
+    /// failing resolver never makes a lookup wait for a full timeout. Remaining upstreams are
+    /// tried in order. Returns the answer and the upstream index used.
     pub async fn resolve(&self, req: &Message) -> Result<(Message, usize), UpstreamError> {
         let order = self.attempt_order(Instant::now());
         let mut last = UpstreamError::BadResponse("no upstreams configured");
-        for (attempt, &i) in order.iter().enumerate() {
-            let u = &self.upstreams[i];
-            let res = u.exchange(req, self.timeout).await;
-            // SERVFAIL from an upstream counts as a failure and triggers failover.
-            let res = match res {
-                Ok(m) if m.response_code() == hickory_proto::op::ResponseCode::ServFail => Err(UpstreamError::BadResponse("SERVFAIL")),
-                r => r,
+        let mut next = 0;
+        if order.len() >= 2 {
+            let (a_i, b_i) = (order[0], order[1]);
+            let a = self.try_one(a_i, req);
+            tokio::pin!(a);
+            let first = tokio::select! {
+                r = &mut a => Some(r),
+                _ = tokio::time::sleep(self.hedge_delay(a_i)) => None,
             };
-            self.record(u, res.is_ok(), Instant::now());
-            match res {
+            match first {
+                Some(Ok(m)) => return Ok((m, a_i)),
+                Some(Err(e)) => {
+                    last = e;
+                    next = 1;
+                }
+                None => {
+                    let b = self.try_one(b_i, req);
+                    tokio::pin!(b);
+                    let (mut a_done, mut b_done) = (false, false);
+                    while !(a_done && b_done) {
+                        tokio::select! {
+                            r = &mut a, if !a_done => { a_done = true; match r { Ok(m) => return Ok((m, a_i)), Err(e) => last = e } }
+                            r = &mut b, if !b_done => { b_done = true; match r { Ok(m) => {
+                                self.failovers.fetch_add(1, Ordering::Relaxed);
+                                if !a_done {
+                                    // The preferred upstream lost the race without answering: count it
+                                    // as a failure so a silent or consistently slow one is replaced.
+                                    self.record(&self.upstreams[a_i], false, Instant::now());
+                                }
+                                return Ok((m, b_i));
+                            } Err(e) => last = e } }
+                        }
+                    }
+                    next = 2;
+                }
+            }
+        }
+        for (attempt, &i) in order.iter().enumerate().skip(next) {
+            match self.try_one(i, req).await {
                 Ok(m) => {
                     if attempt > 0 {
                         self.failovers.fetch_add(1, Ordering::Relaxed);
                     }
                     return Ok((m, i));
                 }
-                Err(e) => {
-                    tracing::debug!(upstream = %u.cfg.name, error = %e, "upstream attempt failed");
-                    last = e;
-                }
+                Err(e) => last = e,
             }
         }
         Err(last)
+    }
+
+    /// The configuration of every upstream, in order.
+    pub fn configs(&self) -> Vec<UpstreamConfig> {
+        self.upstreams.iter().map(|u| u.cfg.clone()).collect()
     }
 
     pub fn failovers(&self) -> u64 {
@@ -244,6 +330,8 @@ impl UpstreamPool {
                     name: u.cfg.name.clone(),
                     address: u.cfg.address,
                     protocol: u.cfg.protocol,
+                    tls_name: u.cfg.tls_name.clone(),
+                    doh_path: u.cfg.doh_path.clone(),
                     healthy: h.down_since.is_none(),
                     consecutive_failures: h.consecutive_failures,
                     queries: u.queries.load(Ordering::Relaxed),
@@ -253,4 +341,9 @@ impl UpstreamPool {
             })
             .collect()
     }
+}
+
+fn rand_id() -> u16 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    (SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()) & 0xffff) as u16
 }

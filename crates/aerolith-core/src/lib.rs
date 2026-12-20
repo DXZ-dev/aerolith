@@ -3,6 +3,7 @@ pub mod config;
 pub mod error;
 pub mod journal;
 pub mod logging;
+pub mod querylog;
 pub mod settings;
 pub mod storage;
 

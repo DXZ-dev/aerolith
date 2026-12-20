@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aerolith-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "parking_lot",
  "rusqlite",
@@ -19,12 +19,14 @@ dependencies = [
 
 [[package]]
 name = "aerolith-server"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "aerolith-core",
  "anyhow",
  "axum",
  "axum-server",
+ "bytes",
+ "cache-engine",
  "clap",
  "dns-engine",
  "filter-engine",
@@ -32,6 +34,7 @@ dependencies = [
  "if-addrs",
  "libc",
  "parking_lot",
+ "qrcode",
  "rand 0.9.5",
  "rcgen",
  "reqwest",
@@ -42,6 +45,7 @@ dependencies = [
  "shared-api",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tracing",
 ]
 
@@ -325,7 +329,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cache-engine"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "aerolith-core",
  "lru",
@@ -494,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "dns-engine"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "aerolith-core",
  "cache-engine",
@@ -502,9 +506,13 @@ dependencies = [
  "hickory-proto",
  "parking_lot",
  "rand 0.9.5",
+ "reqwest",
+ "rustls",
  "serde",
  "tokio",
+ "tokio-rustls",
  "tracing",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -561,8 +569,9 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "filter-engine"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
+ "regex",
  "serde",
 ]
 
@@ -779,6 +788,15 @@ dependencies = [
  "tinyvec",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "hmac"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+dependencies = [
+ "digest",
 ]
 
 [[package]]
@@ -1288,6 +1306,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+
+[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1448,6 +1472,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "regex-automata"
 version = "0.4.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1473,6 +1509,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-core",
+ "h2",
  "http",
  "http-body",
  "http-body-util",
@@ -1711,6 +1748,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1732,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "shared-api"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "aerolith-core",
  "argon2",
@@ -1740,11 +1788,13 @@ dependencies = [
  "cache-engine",
  "dns-engine",
  "filter-engine",
+ "hmac",
  "http-body-util",
  "parking_lot",
  "rand 0.9.5",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "tokio",
  "tower",

@@ -33,6 +33,11 @@ struct Entry<V> {
     value: V,
     expires: Instant,
     size: usize,
+    /// TTL the entry was stored with (for the prefetch window).
+    ttl: u32,
+    /// Hits since it was stored (popularity survives refreshes).
+    hits: u32,
+    refreshing: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -54,6 +59,10 @@ pub struct CacheStats {
     pub evictions: u64,
     pub expired_removed: u64,
     pub cleanups: u64,
+    /// Popular entries refreshed in the background before they expired.
+    pub prefetches: u64,
+    /// Expired entries served because every upstream failed (RFC 8767).
+    pub stale_served: u64,
     pub per_type: HashMap<u16, TypeStats>,
 }
 
@@ -87,7 +96,11 @@ pub struct DnsCache<K: CacheKey, V> {
     capacity: usize,
     max_ttl: u32,
     thresholds: [u8; 3],
+    stale_window: Duration,
 }
+
+/// Hits needed before an entry is worth refreshing in the background.
+const PREFETCH_MIN_HITS: u32 = 2;
 
 const HISTORY: usize = 50;
 const PURGE_INTERVAL: Duration = Duration::from_secs(1);
@@ -109,7 +122,14 @@ impl<K: CacheKey, V: Clone> DnsCache<K, V> {
             capacity,
             max_ttl,
             thresholds,
+            stale_window: Duration::ZERO,
         }
+    }
+
+    /// Keep expired entries up to `secs` for [`Self::get_stale`].
+    pub fn with_stale_window(mut self, secs: u32) -> Self {
+        self.stale_window = Duration::from_secs(u64::from(secs));
+        self
     }
 
     pub fn from_config(cfg: &CacheConfig) -> Self {
@@ -118,17 +138,32 @@ impl<K: CacheKey, V: Clone> DnsCache<K, V> {
             cfg.max_ttl,
             cfg.thresholds,
         )
+        .with_stale_window(cfg.serve_stale_secs)
     }
 
     /// Returns the value and its remaining TTL in whole seconds (>= 1).
     pub fn get(&self, key: &K, now: Instant) -> Option<(V, u32)> {
+        self.get_prefetch(key, now).map(|(v, r, _)| (v, r))
+    }
+
+    /// Like [`Self::get`], plus whether the caller should refresh the entry now: it is popular
+    /// and in the last 10 % of its TTL. Only one caller is told to refresh each entry.
+    pub fn get_prefetch(&self, key: &K, now: Instant) -> Option<(V, u32, bool)> {
         let mut g = self.inner.lock();
         let rt = key.record_type();
-        let found = match g.lru.get(key) {
+        let stale_window = self.stale_window;
+        let found = match g.lru.get_mut(key) {
             Some(e) if e.expires > now => {
                 let remaining = (e.expires - now).as_secs().max(1) as u32;
-                Some((e.value.clone(), remaining))
+                e.hits = e.hits.saturating_add(1);
+                let refresh = !e.refreshing && e.ttl >= 10 && e.hits >= PREFETCH_MIN_HITS && u64::from(remaining) * 10 <= u64::from(e.ttl);
+                if refresh {
+                    e.refreshing = true;
+                }
+                Some((e.value.clone(), remaining, refresh))
             }
+            // Expired but still inside the serve-stale window: keep it, answer from upstream.
+            Some(e) if !stale_window.is_zero() && now.duration_since(e.expires) <= stale_window => None,
             Some(_) => {
                 if let Some(e) = g.lru.pop(key) {
                     g.bytes -= e.size;
@@ -149,6 +184,32 @@ impl<K: CacheKey, V: Clone> DnsCache<K, V> {
         found
     }
 
+    /// An expired entry that is still inside the serve-stale window (RFC 8767).
+    pub fn get_stale(&self, key: &K, now: Instant) -> Option<V> {
+        let mut g = self.inner.lock();
+        let w = self.stale_window;
+        let v = g
+            .lru
+            .peek(key)
+            .filter(|e| e.expires <= now && now.duration_since(e.expires) <= w)
+            .map(|e| e.value.clone());
+        if v.is_some() {
+            g.stats.stale_served += 1;
+        }
+        v
+    }
+
+    /// Lets a failed background refresh be tried again on a later hit.
+    pub fn refresh_failed(&self, key: &K) {
+        if let Some(e) = self.inner.lock().lru.peek_mut(key) {
+            e.refreshing = false;
+        }
+    }
+
+    pub fn note_prefetch(&self) {
+        self.inner.lock().stats.prefetches += 1;
+    }
+
     /// Insert with the upstream TTL (capped by `max_ttl`). A TTL of 0 is not cached.
     pub fn insert(&self, key: K, value: V, ttl: u32, size: usize, now: Instant) {
         let ttl = ttl.min(self.max_ttl);
@@ -156,10 +217,14 @@ impl<K: CacheKey, V: Clone> DnsCache<K, V> {
             return;
         }
         let mut g = self.inner.lock();
+        let hits = g.lru.peek(&key).map_or(0, |e| e.hits);
         let entry = Entry {
             value,
             expires: now + Duration::from_secs(ttl as u64),
             size,
+            ttl,
+            hits,
+            refreshing: false,
         };
         g.bytes += size;
         if let Some((old_key, old)) = g.lru.push(key.clone(), entry) {
@@ -199,7 +264,18 @@ impl<K: CacheKey, V: Clone> DnsCache<K, V> {
         }
         g.last_purge = Some(now);
 
-        let expired: Vec<K> = g.lru.iter().filter(|(_, e)| e.expires <= now).map(|(k, _)| k.clone()).collect();
+        // Stale-window entries go first under memory pressure, but survive the plain expiry scan.
+        let keep_stale = if level == CleanupLevel::PurgeExpired {
+            self.stale_window
+        } else {
+            Duration::ZERO
+        };
+        let expired: Vec<K> = g
+            .lru
+            .iter()
+            .filter(|(_, e)| e.expires <= now && now.duration_since(e.expires) >= keep_stale)
+            .map(|(k, _)| k.clone())
+            .collect();
         for k in &expired {
             if let Some(e) = g.lru.pop(k) {
                 g.bytes -= e.size;
@@ -266,6 +342,35 @@ impl<K: CacheKey, V: Clone> DnsCache<K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefetch_and_stale() {
+        #[derive(Clone, PartialEq, Eq, Hash)]
+        struct K;
+        impl CacheKey for K {
+            fn record_type(&self) -> u16 {
+                1
+            }
+        }
+        let c: DnsCache<K, u8> = DnsCache::new(10, 3600, [70, 85, 95]).with_stale_window(60);
+        let t0 = Instant::now();
+        c.insert(K, 1, 100, 10, t0);
+        assert!(!c.get_prefetch(&K, t0).unwrap().2, "one hit and plenty of TTL");
+        assert!(
+            c.get_prefetch(&K, t0 + Duration::from_secs(95)).unwrap().2,
+            "popular and in the last 10 %"
+        );
+        assert!(
+            !c.get_prefetch(&K, t0 + Duration::from_secs(96)).unwrap().2,
+            "only one refresh at a time"
+        );
+        // expired: not served normally, served as stale inside the window
+        let t1 = t0 + Duration::from_secs(130);
+        assert!(c.get(&K, t1).is_none());
+        assert_eq!(c.get_stale(&K, t1), Some(1));
+        assert_eq!(c.get_stale(&K, t0 + Duration::from_secs(200)), None, "outside the window");
+        assert_eq!(c.stats().stale_served, 1);
+    }
 
     #[derive(Hash, PartialEq, Eq, Clone, Debug)]
     struct K(u32);

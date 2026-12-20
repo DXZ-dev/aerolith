@@ -3,6 +3,4 @@ target/
 *.db-wal
 *.db-shm
 /data/
-apps/windows/**/bin/
-apps/windows/**/obj/
 *.log

@@ -7,3 +7,4 @@ license.workspace = true
 
 [dependencies]
 serde = { workspace = true, features = ["rc"] }
+regex = "1"

@@ -3,6 +3,7 @@
 //! Security: every `/api/` route except health and the auth endpoints requires an administrator
 //! session (see [`auth`]). TLS is not implemented yet, so the server binary still refuses to bind
 //! the API to a non-loopback address.
+pub mod account;
 pub mod auth;
 
 use aerolith_core::journal::{ChangeStatus, NewChange};
@@ -43,6 +44,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/logout", post(auth::logout))
         .route("/api/v1/auth/setup", post(auth::setup))
+        .route("/api/v1/auth/password", post(account::change_password))
+        .route("/api/v1/auth/2fa", get(account::totp_status))
+        .route("/api/v1/auth/2fa/begin", post(account::totp_begin))
+        .route("/api/v1/auth/2fa/enable", post(account::totp_enable))
+        .route("/api/v1/auth/2fa/disable", post(account::totp_disable))
+        .route("/api/v1/tokens", get(account::tokens_list).post(account::token_create))
+        .route("/api/v1/tokens/{id}", axum::routing::delete(account::token_delete))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), auth::guard))
         .with_state(state)
 }

@@ -19,6 +19,30 @@ pub enum Category {
     Video,
 }
 
+impl Category {
+    pub const ALL: [Category; 5] = [
+        Category::Gaming,
+        Category::Streaming,
+        Category::Downloads,
+        Category::Social,
+        Category::Video,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Category::Gaming => "gaming",
+            Category::Streaming => "streaming",
+            Category::Downloads => "downloads",
+            Category::Social => "social",
+            Category::Video => "video",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Category> {
+        Category::ALL.into_iter().find(|c| c.as_str() == s)
+    }
+}
+
 /// Domain suffix → (service, category). A lookup of any name under the suffix counts as activity
 /// for that service. Detection says a device *looked up* a service, which strongly suggests it is
 /// being used; it cannot see how much traffic follows.
@@ -137,13 +161,52 @@ pub struct ServiceUse {
 pub struct ClientStats {
     pub queries: u64,
     pub blocked: u64,
+    /// Answers that said the name does not exist.
+    pub nxdomain: u64,
+    /// Names this device asked for the first time (counted up to a cap per device).
+    pub new_names: u64,
+    #[serde(skip)]
+    seen: std::collections::HashSet<u64>,
     pub first_seen_unix: i64,
     pub last_seen_unix: i64,
     pub services: HashMap<&'static str, ServiceUse>,
 }
 
+impl ClientStats {
+    /// Sums the counters of several addresses of the same device (e.g. its IPv4 and IPv6 ones).
+    pub fn merged(parts: &[&ClientStats]) -> ClientStats {
+        let mut out = ClientStats::default();
+        for (i, p) in parts.iter().enumerate() {
+            out.queries += p.queries;
+            out.blocked += p.blocked;
+            out.nxdomain += p.nxdomain;
+            out.new_names += p.new_names;
+            out.first_seen_unix = if i == 0 {
+                p.first_seen_unix
+            } else {
+                out.first_seen_unix.min(p.first_seen_unix)
+            };
+            out.last_seen_unix = out.last_seen_unix.max(p.last_seen_unix);
+            for (name, u) in &p.services {
+                let e = out.services.entry(*name).or_insert(ServiceUse {
+                    category: u.category,
+                    lookups: 0,
+                    first_seen_unix: u.first_seen_unix,
+                    last_seen_unix: u.last_seen_unix,
+                });
+                e.lookups += u.lookups;
+                e.first_seen_unix = e.first_seen_unix.min(u.first_seen_unix);
+                e.last_seen_unix = e.last_seen_unix.max(u.last_seen_unix);
+            }
+        }
+        out
+    }
+}
+
 /// Bounded so a flood of spoofed source addresses cannot grow memory without limit.
 const MAX_CLIENTS: usize = 4096;
+/// Names remembered per device to tell new ones from repeats.
+const MAX_SEEN_NAMES: usize = 20_000;
 
 #[derive(Default)]
 pub struct Clients {
@@ -151,7 +214,7 @@ pub struct Clients {
 }
 
 impl Clients {
-    pub fn record(&self, ip: IpAddr, name: &str, blocked: bool, now_unix: i64) {
+    pub fn record(&self, ip: IpAddr, name: &str, blocked: bool, nxdomain: bool, now_unix: i64) {
         let service = detect(name);
         let mut m = self.map.lock();
         if !m.contains_key(&ip) && m.len() >= MAX_CLIENTS {
@@ -166,7 +229,16 @@ impl Clients {
         });
         c.queries += 1;
         c.blocked += blocked as u64;
+        c.nxdomain += nxdomain as u64;
         c.last_seen_unix = now_unix;
+        if c.seen.len() < MAX_SEEN_NAMES {
+            use std::hash::{Hash, Hasher};
+            let mut hs = std::collections::hash_map::DefaultHasher::new();
+            name.hash(&mut hs);
+            if c.seen.insert(hs.finish()) {
+                c.new_names += 1;
+            }
+        }
         if let (Some((svc, cat)), false) = (service, blocked) {
             let u = c.services.entry(svc).or_insert_with(|| ServiceUse {
                 category: Some(cat),
@@ -188,6 +260,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn merges_addresses_of_one_device() {
+        let a = ClientStats {
+            queries: 3,
+            blocked: 1,
+            first_seen_unix: 10,
+            last_seen_unix: 20,
+            services: HashMap::new(),
+            ..Default::default()
+        };
+        let b = ClientStats {
+            queries: 4,
+            blocked: 0,
+            first_seen_unix: 5,
+            last_seen_unix: 30,
+            services: HashMap::new(),
+            ..Default::default()
+        };
+        let m = ClientStats::merged(&[&a, &b]);
+        assert_eq!((m.queries, m.blocked, m.first_seen_unix, m.last_seen_unix), (7, 1, 5, 30));
+    }
+
+    #[test]
     fn detects_most_specific_suffix() {
         assert_eq!(detect("rr3---sn-abc.googlevideo.com").unwrap().0, "YouTube");
         assert_eq!(detect("api.steampowered.com").unwrap().1, Category::Gaming);
@@ -201,9 +295,9 @@ mod tests {
     fn records_counts_without_domains() {
         let c = Clients::default();
         let ip: IpAddr = "192.168.1.20".parse().unwrap();
-        c.record(ip, "www.netflix.com", false, 10);
-        c.record(ip, "ads.example", true, 11);
-        c.record(ip, "example.org", false, 12);
+        c.record(ip, "www.netflix.com", false, false, 10);
+        c.record(ip, "ads.example", true, false, 11);
+        c.record(ip, "example.org", false, false, 12);
         let s = &c.snapshot()[&ip];
         assert_eq!((s.queries, s.blocked), (3, 1));
         assert_eq!(s.services["Netflix"].lookups, 1);

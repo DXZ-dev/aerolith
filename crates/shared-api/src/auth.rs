@@ -63,7 +63,7 @@ pub fn hash_password(password: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-fn verify_password(password: &str, phc: &str) -> bool {
+pub(crate) fn verify_password(password: &str, phc: &str) -> bool {
     PasswordHash::new(phc).is_ok_and(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
 }
 
@@ -74,7 +74,7 @@ struct Session {
 
 /// Sessions are keyed by a SHA-256 of the token so neither memory dumps of the map nor the
 /// database contain usable tokens.
-fn token_hash(token: &str) -> String {
+pub(crate) fn token_hash(token: &str) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -193,13 +193,13 @@ impl Auth {
         }
     }
 
-    fn throttled(&self, ip: IpAddr) -> bool {
+    pub(crate) fn throttled(&self, ip: IpAddr) -> bool {
         let f = self.failures.lock();
         f.get(&ip)
             .is_some_and(|(n, since)| *n >= MAX_FAILURES && since.elapsed() < FAILURE_WINDOW)
     }
 
-    fn record_failure(&self, ip: IpAddr) {
+    pub(crate) fn record_failure(&self, ip: IpAddr) {
         let mut f = self.failures.lock();
         let e = f.entry(ip).or_insert((0, Instant::now()));
         if e.1.elapsed() >= FAILURE_WINDOW {
@@ -209,7 +209,7 @@ impl Auth {
     }
 }
 
-fn token_from(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn token_from(headers: &HeaderMap) -> Option<String> {
     if let Some(v) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
         if let Some(t) = v.strip_prefix("Bearer ") {
             return Some(t.trim().to_string());
@@ -313,6 +313,22 @@ pub async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Respo
             json!({ "setup_required": true }),
         );
     };
+    // API tokens (aer_…): `read` may only look, `admin` may do what the administrator does.
+    if let Some(t) = token_from(req.headers()).filter(|t| t.starts_with("aer_")) {
+        return match s.storage.token_lookup(&token_hash(&t)) {
+            Ok(Some((id, scope, last))) => {
+                if scope == "read" && !matches!(*req.method(), Method::GET | Method::HEAD) {
+                    return err(StatusCode::FORBIDDEN, "this API token is read-only", json!({}));
+                }
+                let now = now_unix();
+                if last.is_none_or(|l| now - l > 60) {
+                    let _ = s.storage.token_touch(id, now);
+                }
+                next.run(req).await
+            }
+            _ => err(StatusCode::UNAUTHORIZED, "unknown API token", json!({ "login_required": true })),
+        };
+    }
     match token_from(req.headers()) {
         Some(t) if s.auth.valid(&t, updated) => next.run(req).await,
         _ => err(StatusCode::UNAUTHORIZED, "login required", json!({ "login_required": true })),
@@ -333,6 +349,8 @@ pub async fn status(State(s): State<AppState>, headers: HeaderMap) -> Response {
 #[derive(Deserialize)]
 struct LoginBody {
     password: String,
+    /// Code from the authenticator app, when two-step login is on.
+    code: Option<String>,
 }
 
 pub async fn login(State(s): State<AppState>, req: Request) -> Response {
@@ -368,6 +386,23 @@ pub async fn login(State(s): State<AppState>, req: Request) -> Response {
         s.auth.record_failure(ip);
         tracing::warn!(%ip, "failed administrator login");
         return err(StatusCode::UNAUTHORIZED, "wrong password", json!({}));
+    }
+    if let Ok(Some((secret, true))) = s.storage.totp_get() {
+        match body.code.as_deref().filter(|c| !c.trim().is_empty()) {
+            None => {
+                return err(
+                    StatusCode::UNAUTHORIZED,
+                    "enter the 6-digit code from your authenticator app",
+                    json!({ "totp_required": true }),
+                )
+            }
+            Some(c) if crate::account::verify_totp(&secret, c, now_unix() as u64) => {}
+            Some(_) => {
+                s.auth.record_failure(ip);
+                tracing::warn!(%ip, "wrong two-step code");
+                return err(StatusCode::UNAUTHORIZED, "that code is not right", json!({ "totp_required": true }));
+            }
+        }
     }
     session_response(&s, ip)
 }
@@ -469,7 +504,7 @@ pub async fn setup(State(s): State<AppState>, req: Request) -> Response {
     session_response(&s, ip)
 }
 
-fn session_response(s: &AppState, ip: IpAddr) -> Response {
+pub(crate) fn session_response(s: &AppState, ip: IpAddr) -> Response {
     let token = s.auth.new_session();
     tracing::info!(%ip, "administrator logged in");
     let secure = if s.auth.secure_cookie { "; Secure" } else { "" };

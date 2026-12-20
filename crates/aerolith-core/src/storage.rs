@@ -39,6 +39,34 @@ const MIGRATIONS: &[&str] = &[
         created_unix INTEGER NOT NULL,
         expires_unix INTEGER NOT NULL
      );",
+    // 5: optional query history (only written when the owner turns "keep history" on)
+    "CREATE TABLE query_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts INTEGER NOT NULL,
+        client TEXT NOT NULL,
+        name TEXT NOT NULL,
+        qtype TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        ms INTEGER NOT NULL,
+        rule TEXT,
+        answer TEXT
+     );
+     CREATE INDEX query_log_ts ON query_log (ts);
+     CREATE INDEX query_log_client ON query_log (client, id);",
+    // 6: API tokens (only a SHA-256 of each token is kept) and optional two-step login
+    "CREATE TABLE api_tokens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        scope TEXT NOT NULL,
+        created_unix INTEGER NOT NULL,
+        last_used_unix INTEGER
+     );
+     CREATE TABLE totp (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        secret TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 0
+     );",
 ];
 
 #[derive(Clone)]
@@ -104,6 +132,105 @@ impl Storage {
             )
             .map(|_| ())
         })
+    }
+}
+
+/// (hour, queries, blocked, cache hits, upstream failures)
+pub type HourStats = (i64, i64, i64, i64, i64);
+
+/// One API token as listed (never the token itself).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TokenInfo {
+    pub id: i64,
+    pub name: String,
+    pub scope: String,
+    pub created_unix: i64,
+    pub last_used_unix: Option<i64>,
+}
+
+impl Storage {
+    /// Hourly DNS counters since `from_hour`: (hour, queries, blocked, cache hits, upstream failures).
+    pub fn dns_stats_since(&self, from_hour: i64) -> Result<Vec<HourStats>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT hour_unix, queries, blocked, cache_hits, upstream_failures FROM dns_stats_hourly WHERE hour_unix >= ?1 ORDER BY hour_unix")?;
+            let rows = st.query_map([from_hour], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+            rows.collect()
+        })
+    }
+
+    pub fn token_add(&self, name: &str, token_hash: &str, scope: &str, now: i64) -> Result<i64> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO api_tokens (name, token_hash, scope, created_unix) VALUES (?1,?2,?3,?4)",
+                (name, token_hash, scope, now),
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+    }
+
+    pub fn token_list(&self) -> Result<Vec<TokenInfo>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT id, name, scope, created_unix, last_used_unix FROM api_tokens ORDER BY id")?;
+            let rows = st.query_map([], |r| {
+                Ok(TokenInfo {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    scope: r.get(2)?,
+                    created_unix: r.get(3)?,
+                    last_used_unix: r.get(4)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    pub fn token_delete(&self, id: i64) -> Result<bool> {
+        self.with(|c| c.execute("DELETE FROM api_tokens WHERE id = ?1", [id]).map(|n| n > 0))
+    }
+
+    /// (id, scope, last_used) of the token with this hash.
+    pub fn token_lookup(&self, token_hash: &str) -> Result<Option<(i64, String, Option<i64>)>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT id, scope, last_used_unix FROM api_tokens WHERE token_hash = ?1")?;
+            let mut rows = st.query([token_hash])?;
+            Ok(match rows.next()? {
+                Some(r) => Some((r.get(0)?, r.get(1)?, r.get(2)?)),
+                None => None,
+            })
+        })
+    }
+
+    pub fn token_touch(&self, id: i64, now: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute("UPDATE api_tokens SET last_used_unix = ?2 WHERE id = ?1", (id, now))
+                .map(|_| ())
+        })
+    }
+
+    /// (secret in base32, enabled)
+    pub fn totp_get(&self) -> Result<Option<(String, bool)>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT secret, enabled FROM totp WHERE id = 1")?;
+            let mut rows = st.query([])?;
+            Ok(match rows.next()? {
+                Some(r) => Some((r.get(0)?, r.get::<_, i64>(1)? != 0)),
+                None => None,
+            })
+        })
+    }
+
+    pub fn totp_set(&self, secret: &str, enabled: bool) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO totp (id, secret, enabled) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET secret = excluded.secret, enabled = excluded.enabled",
+                (secret, enabled as i64),
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn totp_delete(&self) -> Result<()> {
+        self.with(|c| c.execute("DELETE FROM totp", []).map(|_| ()))
     }
 }
 

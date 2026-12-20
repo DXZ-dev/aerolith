@@ -3,6 +3,7 @@
 //! Precedence (highest first): user allowlist → user denylist → list exceptions (`@@`) → list blocks.
 //! A rule for `example.com` also matches every subdomain; the most specific matching rule wins
 //! within each tier.
+pub mod custom;
 pub mod parse;
 
 use parse::{normalize_domain, parse_list, ParseReport, RuleKind};
@@ -69,6 +70,8 @@ impl Tier {
 pub struct Filter {
     user_allow: Tier,
     user_deny: Tier,
+    pattern_allow: custom::PatternSet,
+    pattern_deny: custom::PatternSet,
     list_allow: Tier,
     list_block: Tier,
     lists: Vec<ListSummary>,
@@ -119,6 +122,37 @@ impl FilterBuilder {
         self
     }
 
+    /// Your own rules in blocklist syntax (see `custom`). Valid lines are applied; the line
+    /// errors are returned so the caller can show them.
+    pub fn custom_rules(&mut self, text: &str) -> custom::CustomReport {
+        let (rules, report) = custom::parse(text);
+        let (mut allow_p, mut deny_p) = (vec![], vec![]);
+        for r in rules {
+            let e = |matched: String, text: String, allow: bool| Explanation {
+                matched,
+                rule: text,
+                origin: if allow { RuleOrigin::UserAllow } else { RuleOrigin::UserDeny },
+            };
+            match r.kind {
+                custom::Kind::Domain(d) => {
+                    let ex = e(d.clone(), r.text, r.allow);
+                    if r.allow {
+                        self.f.user_allow.insert(d, ex)
+                    } else {
+                        self.f.user_deny.insert(d, ex)
+                    }
+                }
+                custom::Kind::Pattern(re) => {
+                    let ex = e(re.clone(), r.text, r.allow);
+                    if r.allow { &mut allow_p } else { &mut deny_p }.push((re, ex));
+                }
+            }
+        }
+        self.f.pattern_allow.extend(allow_p);
+        self.f.pattern_deny.extend(deny_p);
+        report
+    }
+
     /// Add a list's text. Returns its parse report (also kept in the filter for display).
     pub fn add_list(&mut self, name: &str, text: &str) -> ParseReport {
         let (rules, report) = parse_list(text);
@@ -160,7 +194,13 @@ impl Filter {
         if let Some(e) = self.user_allow.lookup(&name) {
             return Decision::Allow { because: Some(e.clone()) };
         }
+        if let Some(e) = self.pattern_allow.find(&name) {
+            return Decision::Allow { because: Some(e.clone()) };
+        }
         if let Some(e) = self.user_deny.lookup(&name) {
+            return Decision::Block { because: e.clone() };
+        }
+        if let Some(e) = self.pattern_deny.find(&name) {
             return Decision::Block { because: e.clone() };
         }
         if let Some(e) = self.list_allow.lookup(&name) {

@@ -4,14 +4,13 @@ Start every session by reading `DEVELOPMENT_STATUS.md` (state + exact next task)
 `docs/MASTER_SPEC.md`; architecture in `ARCHITECTURE.md`. Never touch `../animated-shorts-studio`.
 
 ## Priority (owner, 2026-12-19)
-Linux Server (Debian/Ubuntu) with web admin UI, install.sh and systemd first. Windows app after.
+Linux Server (Debian/Ubuntu) with web admin UI, install.sh and systemd. There is no Windows edition (owner decision 2026-12-20).
 
 ## Commands
 - Build/test: `cargo test --workspace` (focused: `cargo test -p dns-engine`)
 - Lint (CI gate): `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings`
 - Run: `cargo run -p aerolith-server -- --config config/aerolith.example.toml` (DNS 127.0.0.1:15353, API 127.0.0.1:8053)
 - Validate config: `aerolithd --config <file> --check-config`
-- Windows dev note: port 5353 is taken by mDNS (os error 10013) — use 15353.
 
 ## Rules
 - No fake data anywhere: unmeasured values are `null` / "insufficient data"; unimplemented UI says so.

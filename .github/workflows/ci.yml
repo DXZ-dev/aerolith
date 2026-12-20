@@ -7,7 +7,7 @@ jobs:
   rust:
     strategy:
       fail-fast: false
-      matrix: { os: [ubuntu-latest, windows-latest] }
+      matrix: { os: [ubuntu-latest] }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -103,7 +103,7 @@ jobs:
           jq -n --arg a "$ip:53" '{listen:["127.0.0.1:53",$a]}' | C -X PUT --data-binary @- "$B/api/v1/settings/dns"
           dig @"$ip" example.com A +short +time=3 | grep -E '^[0-9.]+$'
           # a real blocklist is downloaded, validated and applied
-          C -d '{"name":"AdGuard DNS filter","url":"https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"}' "$B/api/v1/lists" | jq -e '.report.rules > 10000'
+          C -d '{"name":"DNS ads and trackers filter","url":"https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"}' "$B/api/v1/lists" | jq -e '.report.rules > 10000'
           test "$(dig @127.0.0.1 doubleclick.net A +short)" = "0.0.0.0"
           test "$(curl -sk -b /tmp/jar -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -H "Origin: $B" -d '{"url":"http://example.com/list.txt"}' "$B/api/v1/lists")" = 400
           C "$B/api/v1/journal?limit=5" | jq -e 'map(.action) | index("add_list") and index("set_dns_listen")'

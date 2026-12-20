@@ -2,6 +2,50 @@
 Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
+### Added
+- Glass interface: translucent blurred panels over an animated depth background, smoother interactions, Ctrl+K screen search; respects reduced motion.
+- Query log (memory or disk, retention and privacy choices), Local DNS (names, wildcards, forwards, safe search), regex rules and categorised blocklists.
+- Protection options: blocked-name answer mode and a per-device rate limit.
+- Account security: password change, two-factor codes (TOTP), read-only or admin API tokens.
+- Device schedules (days and hours) in per-device limits.
+- Backups: daily automatic, manual, restore with integrity check.
+- Game connection quality (24 games): DNS time, ping, jitter, loss and grade, trend; measured from this server (not from a device's Wi-Fi).
+- Alerts (Telegram, webhook): DNS down/recovered, list update failed, new device, unusual device behaviour, backup failed.
+- Network doctor: plain-language findings with evidence and advice, 7-day report, per-device unusual-behaviour detection.
+- Connection type check (CGNAT hints, NAT mapping, IPv6), device names from mDNS/NetBIOS, DoT and DoH for your devices, logo.
+- Prometheus metrics at `/api/v1/metrics` (read-token), Docker files, Proxmox helper script (both untested on real hosts).
+### Removed
+- The Windows edition (owner decision 2026-12-20).
+
+## [0.1.5] - unreleased (running on the test VM)
+### Added
+- Automatic resolver selection on by default: measures Cloudflare, Google, Quad9, OpenDNS and your own
+  resolvers every 10 minutes (configurable), keeps the best first with two backups, hysteresis 15 % / 2 ms twice in a row.
+- Speed: popular names are refreshed before they expire (prefetch); if the preferred resolver is slower
+  than usual the next one is asked in parallel (hedged query); RFC 8767 serve-stale when every resolver fails.
+- Your own allow/deny rules, permanent or temporary, from the Blocklist Sources screen.
+- Encrypted DNS: DNS over TLS and DNS over HTTPS upstreams (certificates always verified, connections reused), preferred by
+  the automatic selection; DNSSEC support is tested for every resolver in the benchmark (AEROLITH relies on validating
+  resolvers, it does not validate itself); detects networks that intercept plain DNS and then prefers encrypted DNS.
+- Devices: names from a local DHCP lease file when present, manufacturer for known address blocks, device type guessed from name, manufacturer or services (with the basis shown).
+- Cache profiles chosen automatically from memory or by the owner (restarts the service); settings export/import; restore the previous version of a list.
+- Internet connections monitor (per-interface probes) and a read-only gateway-mode readiness check (docs/GATEWAY_MODE.md); automatic route failover is not enabled (needs authorization).
+- DNS Intelligence is fully automatic: every scan (5/10/20 min, your choice) re-ranks the primary and the backups; no manual positions.
+- Resolvers from the configuration file (e.g. StevenBlack) can be turned off or removed from the interface (the file is not edited; can be brought back).
+- Overview redesigned with live charts: network quality ring, latency and DNS activity charts, real-time traffic, tool shortcuts.
+- Bufferbloat test (method and grading adapted from the owner's Velkor): ping while the line is full, grade A+–F, suggested QoS limits. Started by the owner only.
+- Encrypted DNS connections are kept warm (no TLS handshake on lookups); scan interval in seconds (30 s–24 h, default 60 s); IPv6 neighbours folded into devices; docs/API.md.
+- Gateway mode, prepared: guided plan in Bandwidth with a CAKE smart-queue step (preview, Apply, automatic health check and rollback, Undo, journal). Nothing runs on its own.
+- Gateway pilot: one chosen device can use the server as its gateway for a limited time (own nftables table, forwarding on/off, counters, automatic expiry, one-click end).
+- Custom rules with wildcards, regular expressions and exceptions (||domain^ syntax, linear-time regex, line-numbered errors, nothing saved on error); `GET/PUT /filter/custom-rules`.
+- Blocklist catalog by category: ads, malware, phishing, scams, adult, gambling, social, cryptomining, telemetry, bypass protection (all URLs checked reachable when added).
+- DNS over HTTPS (`/dns-query` on the web address) and DNS over TLS (`dns.dot_listen`) served to private-network devices, using the web certificate; Settings card with per-device instructions and certificate download.
+- Logo (docs/assets/logo.svg), favicon and brand mark in the UI.
+- Connection type check (Diagnostics): NAT mapping via STUN, CGNAT / double NAT hints from the path, IPv6 status, with advice. Read-only, every 6 h or on demand (`GET/POST /netcheck`).
+- Device names: devices are also asked for their own name (mDNS, NetBIOS); order: you > DHCP > device itself > router.
+- Per-device limits: block categories of known services (games, streaming, video, social, downloads) for one device, for a time or until removed; applied in the DNS path before the cache.
+- Network health score 0–100 from probes every 30 s (latency, jitter, failed probes, DNS speed, availability), each factor's
+  contribution shown, "insufficient data" until 10 measurements; interface MTU, errors and drops in Diagnostics.
 
 ## [0.1.4] - 2026-12-19
 ### Added
@@ -45,7 +89,7 @@ Format: Keep a Changelog. Versioning: SemVer.
 - New installations serve the web interface on the machine's private LAN address over HTTPS by
   default (`--web-listen 127.0.0.1:8053` keeps it local-only).
 ### Fixed
-- AdGuard-syntax lists: part-of-name patterns (`||ads-`, `.example^`, `://host^`) and IP rules are
+- Lists in ||domain^ syntax: part-of-name patterns (`||ads-`, `.example^`, `://host^`) and IP rules are
   counted as unsupported instead of malformed or misread; `||domain$important` without `^` is accepted.
 
 ## [0.1.2] - 2026-12-19
@@ -75,7 +119,7 @@ Format: Keep a Changelog. Versioning: SemVer.
 - Repository foundation, documentation and CI workflow.
 - Core: typed configuration, SQLite storage with migrations, change journal, logging.
 - Cache engine with TTL-aware LRU and threshold cleanup.
-- Filter engine for hosts/domain/AdGuard DNS lists with explainable decisions.
+- Filter engine for hosts/domain/||domain^ lists with explainable decisions.
 - DNS engine: UDP/TCP server, forwarding, failover, negative caching, TC→TCP fallback.
 - Management REST API v1 and the `aerolithd` daemon.
 - Linux installer (`install.sh`, `update.sh`, `uninstall.sh`), hardened systemd unit, packaging script.

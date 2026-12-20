@@ -61,9 +61,14 @@ fn answer(req: &Message, mode: Mode, tcp: bool) -> Message {
 
 /// Local test upstream on UDP and TCP (same port). Returns its address and a query counter.
 async fn upstream(mode: Mode) -> (SocketAddr, Arc<AtomicUsize>) {
-    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let addr = udp.local_addr().unwrap();
-    let tcp = TcpListener::bind(addr).await.unwrap();
+    // A free UDP port is not always free for TCP too (other tests run at the same time): retry.
+    let (udp, tcp, addr) = loop {
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = udp.local_addr().unwrap();
+        if let Ok(tcp) = TcpListener::bind(addr).await {
+            break (udp, tcp, addr);
+        }
+    };
     let hits = Arc::new(AtomicUsize::new(0));
     let h = hits.clone();
     tokio::spawn(async move {
@@ -104,11 +109,7 @@ fn config(upstreams: &[SocketAddr]) -> Config {
     c.dns.upstreams = upstreams
         .iter()
         .enumerate()
-        .map(|(i, a)| UpstreamConfig {
-            name: format!("u{i}"),
-            address: *a,
-            protocol: UpstreamProtocol::Udp,
-        })
+        .map(|(i, a)| UpstreamConfig::plain(format!("u{i}"), *a, UpstreamProtocol::Udp))
         .collect();
     c.filter.enabled = true;
     c
@@ -276,4 +277,138 @@ async fn malformed_packet_gets_formerr() {
     let m = Message::from_vec(&buf[..n]).unwrap();
     assert_eq!((m.id(), m.response_code()), (0x1234, ResponseCode::FormErr));
     assert_eq!(r.stats().malformed, 1);
+}
+
+#[tokio::test]
+async fn blocks_a_category_only_for_the_device_with_a_policy() {
+    use dns_engine::clients::Category;
+    use dns_engine::resolver::ClientPolicy;
+    let (up, hits) = upstream(Mode::Answer).await;
+    let (srv, r) = start(&config(&[up]), "").await;
+    // The test client is 127.0.0.1: give it a policy that blocks gaming (steampowered.com is a known gaming service).
+    let mut m = std::collections::HashMap::new();
+    m.insert(
+        std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
+        ClientPolicy {
+            blocked: vec![Category::Gaming],
+            until_unix: 0,
+        },
+    );
+    r.set_policies(m);
+    let blocked = ask_udp(srv.udp_addrs[0], &query("store.steampowered.com.", RecordType::A)).await;
+    assert_eq!(a_of(&blocked), vec![Ipv4Addr::UNSPECIFIED]);
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    // A name that is not a gaming service still resolves.
+    let ok = ask_udp(srv.udp_addrs[0], &query("example.test.", RecordType::A)).await;
+    assert_ne!(a_of(&ok), vec![Ipv4Addr::UNSPECIFIED]);
+    // The policy ends at its deadline.
+    let mut m = std::collections::HashMap::new();
+    m.insert(
+        std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
+        ClientPolicy {
+            blocked: vec![Category::Gaming],
+            until_unix: 1,
+        },
+    );
+    r.set_policies(m);
+    let after = ask_udp(srv.udp_addrs[0], &query("store.steampowered.com.", RecordType::A)).await;
+    assert_ne!(a_of(&after), vec![Ipv4Addr::UNSPECIFIED]);
+}
+
+#[tokio::test]
+async fn local_names_forwarding_and_safe_search() {
+    use dns_engine::local::{Forward, LocalDns, Rewrite, Target};
+    let (up, hits) = upstream(Mode::Answer).await; // answers 192.0.2.7 for anything
+    let (lan, lan_hits) = upstream(Mode::Answer).await; // stands in for the router
+    let (srv, r) = start(&config(&[up]), "nas.home\n").await; // the blocklist even lists nas.home
+    let mut l = LocalDns {
+        rewrites: vec![
+            Rewrite {
+                name: "nas.home".into(),
+                target: Target::Ip("192.168.1.50".parse().unwrap()),
+            },
+            Rewrite {
+                name: "*.apps.home".into(),
+                target: Target::Ip("192.168.1.60".parse().unwrap()),
+            },
+            Rewrite {
+                name: "alias.home".into(),
+                target: Target::Cname("real.example.test".into()),
+            },
+        ],
+        forwards: vec![Forward {
+            domain: "lan".into(),
+            server: lan,
+        }],
+    };
+    l = l.with_safe_search();
+    r.set_local(l);
+    let s = srv.udp_addrs[0];
+    // an exact rewrite wins over the blocklist and never reaches an upstream
+    assert_eq!(
+        a_of(&ask_udp(s, &query("nas.home.", RecordType::A)).await),
+        vec![Ipv4Addr::new(192, 168, 1, 50)]
+    );
+    assert_eq!(
+        a_of(&ask_udp(s, &query("x.apps.home.", RecordType::A)).await),
+        vec![Ipv4Addr::new(192, 168, 1, 60)]
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    // an IPv4 rewrite has no AAAA record: the name exists but the answer is empty
+    let v6 = ask_udp(s, &query("nas.home.", RecordType::AAAA)).await;
+    assert!(v6.answers().is_empty() && v6.response_code() == hickory_proto::op::ResponseCode::NoError);
+    // an alias returns the CNAME and the target's address
+    let al = ask_udp(s, &query("alias.home.", RecordType::A)).await;
+    assert!(matches!(al.answers()[0].data(), hickory_proto::rr::RData::CNAME(_)));
+    assert_eq!(a_of(&al), vec![Ipv4Addr::new(192, 0, 2, 7)]);
+    // a forwarded domain goes to its own server, not the upstream
+    let before = hits.load(Ordering::SeqCst);
+    assert_eq!(
+        a_of(&ask_udp(s, &query("printer.lan.", RecordType::A)).await),
+        vec![Ipv4Addr::new(192, 0, 2, 7)]
+    );
+    assert_eq!(lan_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(hits.load(Ordering::SeqCst), before);
+    // safe search: www.google.com is an alias of forcesafesearch.google.com
+    let g = ask_udp(s, &query("www.google.com.", RecordType::A)).await;
+    match g.answers()[0].data() {
+        hickory_proto::rr::RData::CNAME(c) => assert_eq!(c.0.to_ascii(), "forcesafesearch.google.com."),
+        d => panic!("{d:?}"),
+    }
+}
+
+/// Garbage and mutated packets must never panic or hang the resolver, and the server must keep answering afterwards.
+#[tokio::test]
+async fn survives_random_and_mutated_packets() {
+    let (up, _) = upstream(Mode::Answer).await;
+    let (server, resolver) = start(&config(&[up]), "").await;
+    let client = std::net::IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    // simple deterministic generator, no extra dependency
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let good = query("www.example.com.", RecordType::A).to_vec().unwrap();
+    for i in 0..4000 {
+        let mut pkt: Vec<u8> = if i % 2 == 0 {
+            (0..(next() % 600) as usize).map(|_| next() as u8).collect()
+        } else {
+            good.clone()
+        };
+        if i % 2 == 1 {
+            for _ in 0..=(next() % 6) {
+                let at = (next() as usize) % pkt.len();
+                pkt[at] = next() as u8;
+            }
+            if next() % 4 == 0 {
+                pkt.truncate((next() as usize) % pkt.len());
+            }
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(3), resolver.handle_bytes_from(&pkt, client)).await.expect("no packet may hang the resolver");
+    }
+    let ok = ask_udp(server.udp_addrs[0], &query("still.example.com.", RecordType::A)).await;
+    assert_eq!(ok.response_code(), ResponseCode::NoError, "the server still answers after garbage");
 }

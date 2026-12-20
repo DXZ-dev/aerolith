@@ -1,7 +1,7 @@
 //! Settings changed from the web interface. They are stored by the service in
 //! `data_dir/settings.toml` (the only place it may write; `/etc` stays read-only to it) and applied
 //! on top of the administrator's configuration file. Deleting the file restores the file's values.
-use crate::config::{Config, ListSource, TlsMode, UpstreamConfig};
+use crate::config::{CacheProfile, Config, ListSource, TlsMode, UpstreamConfig};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
@@ -21,10 +21,234 @@ pub struct Settings {
     pub lists: Vec<RemoteList>,
     /// Replaces `[dns] upstreams` when set (order = preference).
     pub upstreams: Option<Vec<UpstreamConfig>>,
-    /// Re-order the upstreams by measured speed every few hours.
-    pub auto_select: bool,
+    /// Keep the best-measured upstream first, checked periodically (default: on).
+    pub auto_select: Option<bool>,
+    /// Minutes between automatic measurements (default 10, 5–1440).
+    pub auto_select_minutes: Option<u32>,
+    /// Scan interval in seconds (30 s to 24 h); takes precedence over the older `auto_select_minutes`.
+    pub auto_select_secs: Option<u32>,
+    /// Prefer DNS over TLS/HTTPS resolvers for the automatic selection (default: on).
+    pub encrypted_dns: Option<bool>,
+    /// Cache profile chosen in the interface; unset means automatic (by this machine's memory).
+    pub cache_profile: Option<CacheProfile>,
+    /// Lists defined in the configuration file that were turned `off` or `removed` in the interface
+    /// (the file itself is never edited). Keyed by list name.
+    pub local_lists: std::collections::BTreeMap<String, String>,
     /// Names given to devices in the interface, keyed by MAC address (or IP when no MAC is known).
+    /// Queue each interface had before AEROLITH installed its smart queue (to restore it exactly).
+    /// The one device currently allowed to use this server as its gateway (pilot), until `until_unix`.
+    pub gateway_pilot: Option<GatewayPilot>,
+    /// Service categories blocked per device (key: MAC, or IP when unknown), optionally temporary.
+    pub device_policies: std::collections::BTreeMap<String, DevicePolicy>,
+    pub gateway_previous: std::collections::BTreeMap<String, String>,
     pub device_names: std::collections::BTreeMap<String, String>,
+    /// Your own allow/deny rules (applied before any blocklist), optionally temporary.
+    pub rules: Vec<UserRule>,
+    /// Your own rules as text (see the filter engine's `custom` syntax); checked before the lists.
+    pub custom_rules: String,
+    /// Query log: `off`, `memory` (default: recent queries in RAM, gone at restart) or `disk`.
+    pub query_log_mode: Option<String>,
+    /// Days of history kept when the mode is `disk` (default 7).
+    pub query_log_days: Option<u32>,
+    /// Your own DNS names (`nas.home` or `*.home` → an address or another name).
+    pub rewrites: Vec<Rewrite>,
+    /// Domains answered by another server (for example `lan` by the router).
+    pub forwards: Vec<Forward>,
+    /// Force the safe mode of Google, Bing, YouTube and DuckDuckGo.
+    pub safe_search: Option<bool>,
+    /// `null_ip` (0.0.0.0 / ::) or `nxdomain` for blocked names; default from the configuration file.
+    pub block_mode: Option<String>,
+    /// Queries per second one device may send before extra ones are dropped (0 = no limit; default 1000).
+    pub rate_limit_qps: Option<u32>,
+    pub alerts: Option<Alerts>,
+    /// Hardware addresses of devices already seen, so a new one can be announced.
+    pub known_devices: Vec<String>,
+}
+
+/// Where alerts go and which events send one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct Alerts {
+    pub telegram_token: Option<String>,
+    pub telegram_chat: Option<String>,
+    pub webhook_url: Option<String>,
+    /// dns_down, dns_recovered, list_failed, new_device, anomaly, backup_failed
+    pub events: Vec<String>,
+}
+
+pub const ALERT_EVENTS: [&str; 6] = ["dns_down", "dns_recovered", "list_failed", "new_device", "anomaly", "backup_failed"];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Rewrite {
+    pub name: String,
+    /// An IPv4/IPv6 address, or a host name (answered as an alias).
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Forward {
+    pub domain: String,
+    /// `address` or `address:port` (port 53 when missing).
+    pub server: String,
+}
+
+/// `nas.home` or `*.home`, lower-cased; `None` when invalid.
+pub fn clean_rewrite_name(n: &str) -> Option<String> {
+    let n = n.trim().to_ascii_lowercase();
+    match n.strip_prefix("*.") {
+        Some(base) => clean_domain(base).map(|b| format!("*.{b}")),
+        None if n.contains('*') => None,
+        None => clean_domain(&n),
+    }
+}
+
+/// `ip` or `ip:port` / `[v6]:port` → socket address (port 53 by default).
+pub fn parse_server(s: &str) -> Option<std::net::SocketAddr> {
+    let s = s.trim();
+    s.parse()
+        .ok()
+        .or_else(|| s.parse::<std::net::IpAddr>().ok().map(|ip| std::net::SocketAddr::new(ip, 53)))
+}
+
+/// What one device may not reach: categories of known services, until a time (None = until removed).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DevicePolicy {
+    pub blocked: Vec<String>,
+    pub until_unix: Option<i64>,
+    /// Only enforced at these times (the server's local time); always when missing.
+    #[serde(default)]
+    pub schedule: Option<Schedule>,
+}
+
+/// Days (0 = Monday … 6 = Sunday) and a daily window in minutes since midnight. A window that ends
+/// before it starts (22:00–07:00) runs past midnight, and belongs to the day it started on.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Schedule {
+    pub days: Vec<u8>,
+    pub from_min: u16,
+    pub to_min: u16,
+}
+
+impl Schedule {
+    pub fn valid(&self) -> bool {
+        !self.days.is_empty()
+            && self.days.len() <= 7
+            && self.days.iter().all(|d| *d < 7)
+            && self.from_min < 1440
+            && self.to_min < 1440
+            && self.from_min != self.to_min
+    }
+
+    pub fn active(&self, weekday: u8, minute: u16) -> bool {
+        if self.from_min < self.to_min {
+            self.days.contains(&weekday) && minute >= self.from_min && minute < self.to_min
+        } else if minute >= self.from_min {
+            self.days.contains(&weekday)
+        } else if minute < self.to_min {
+            self.days.contains(&((weekday + 6) % 7))
+        } else {
+            false
+        }
+    }
+}
+
+/// Categories the service list knows.
+pub const POLICY_CATEGORIES: [&str; 5] = ["gaming", "streaming", "downloads", "social", "video"];
+
+/// Pilot of gateway mode: one device, a time limit, and what to put back when it ends.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayPilot {
+    pub device_ip: String,
+    pub wan: String,
+    pub previous_ip_forward: String,
+    pub until_unix: i64,
+}
+
+/// An allow or deny rule for a domain and all of its subdomains.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UserRule {
+    pub domain: String,
+    /// `allow` (never block) or `deny` (always block).
+    pub action: String,
+    /// Temporary exception: the rule disappears at this Unix time.
+    pub until_unix: Option<i64>,
+    pub created_unix: i64,
+}
+
+impl UserRule {
+    pub fn expired(&self, now: i64) -> bool {
+        self.until_unix.is_some_and(|u| u <= now)
+    }
+}
+
+/// Lower-cases and checks a domain typed by the user; `None` when it is not a valid name.
+pub fn clean_domain(d: &str) -> Option<String> {
+    let d = d.trim().trim_start_matches("*.").trim_end_matches('.').to_ascii_lowercase();
+    let ok = !d.is_empty()
+        && d.len() <= 253
+        && d.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        });
+    ok.then_some(d)
+}
+
+/// Cache profile suited to `mem_bytes` of RAM: automatic mode never takes more than a small share.
+pub fn auto_cache_profile(mem_bytes: Option<u64>) -> CacheProfile {
+    match mem_bytes {
+        Some(m) if m < 1 << 30 => CacheProfile::LowMemory,
+        Some(m) if m < 3 << 30 => CacheProfile::Balanced,
+        Some(_) => CacheProfile::MaximumPerformance,
+        None => CacheProfile::Balanced,
+    }
+}
+
+pub fn total_memory() -> Option<u64> {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<u64>().ok())
+        .map(|k| k * 1024)
+}
+
+impl Settings {
+    pub fn nx_block(&self, base: &crate::config::Config) -> bool {
+        match self.block_mode.as_deref() {
+            Some(m) => m == "nxdomain",
+            None => base.dns.block_mode == crate::config::BlockMode::Nxdomain,
+        }
+    }
+    pub fn rate_limit(&self) -> u32 {
+        self.rate_limit_qps.unwrap_or(1000)
+    }
+    pub fn query_log_mode(&self) -> &str {
+        self.query_log_mode.as_deref().unwrap_or("memory")
+    }
+    pub fn query_log_days(&self) -> u32 {
+        self.query_log_days.unwrap_or(7)
+    }
+    pub fn encrypted_on(&self) -> bool {
+        self.encrypted_dns.unwrap_or(true)
+    }
+    pub fn auto_select_on(&self) -> bool {
+        self.auto_select.unwrap_or(true)
+    }
+    pub fn auto_select_every(&self) -> std::time::Duration {
+        let secs = self
+            .auto_select_secs
+            .or(self.auto_select_minutes.map(|m| m.saturating_mul(60)))
+            .unwrap_or(60);
+        std::time::Duration::from_secs(u64::from(secs.clamp(30, 86_400)))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -81,6 +305,12 @@ impl Settings {
         let path = Self::path(data_dir);
         let tmp = path.with_extension("toml.tmp");
         std::fs::write(&tmp, format!("# Written by AEROLITH when settings are changed in the web interface.\n# Delete this file to go back to the values in the configuration file.\n\n{text}"))?;
+        // the file may hold an alert token: only the service account may read it
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
         std::fs::rename(&tmp, &path)?;
         Ok(())
     }
@@ -97,11 +327,100 @@ impl Settings {
                 cfg.api.tls = TlsMode::SelfSigned;
             }
         }
+        match self.cache_profile {
+            Some(p) => cfg.cache.profile = p,
+            // Only when the file keeps the default profile: an explicit choice in the file wins.
+            None if base.cache.profile == CacheProfile::Balanced && base.cache.max_entries.is_none() => {
+                cfg.cache.profile = auto_cache_profile(total_memory())
+            }
+            None => {}
+        }
+        if self.auto_select_secs.is_some_and(|v| !(30..=86_400).contains(&v)) {
+            return Err(Error::Config("auto_select_secs must be between 30 and 86400".into()));
+        }
+        if let Some(m) = self.auto_select_minutes {
+            if !(5..=1440).contains(&m) {
+                return Err(Error::Config("auto_select_minutes must be between 5 and 1440".into()));
+            }
+        }
         if let Some(u) = &self.upstreams {
             if u.len() > 8 {
                 return Err(Error::Config("at most 8 upstream resolvers".into()));
             }
             cfg.dns.upstreams = u.clone();
+        }
+        if self.rules.len() > 5000 {
+            return Err(Error::Config("at most 5000 custom rules".into()));
+        }
+        if let Some(m) = &self.query_log_mode {
+            if !matches!(m.as_str(), "off" | "memory" | "disk") {
+                return Err(Error::Config("query_log_mode must be off, memory or disk".into()));
+            }
+        }
+        if self.query_log_days.is_some_and(|d| !(1..=365).contains(&d)) {
+            return Err(Error::Config("query_log_days must be between 1 and 365".into()));
+        }
+        if let Some(m) = &self.block_mode {
+            if !matches!(m.as_str(), "null_ip" | "nxdomain") {
+                return Err(Error::Config("block_mode must be null_ip or nxdomain".into()));
+            }
+        }
+        if self.rate_limit_qps.is_some_and(|q| q > 100_000) {
+            return Err(Error::Config("rate_limit_qps is too high".into()));
+        }
+        if let Some(a) = &self.alerts {
+            if a.events.iter().any(|e| !ALERT_EVENTS.contains(&e.as_str())) {
+                return Err(Error::Config("unknown alert event".into()));
+            }
+            if a.telegram_token
+                .as_deref()
+                .is_some_and(|t| t.len() > 200 || t.contains(char::is_whitespace))
+                || a.telegram_chat.as_deref().is_some_and(|t| t.len() > 40)
+            {
+                return Err(Error::Config("the Telegram token or chat id is not valid".into()));
+            }
+        }
+        if self.known_devices.len() > 4096 {
+            return Err(Error::Config("too many known devices".into()));
+        }
+        if self.rewrites.len() > 500 || self.forwards.len() > 32 {
+            return Err(Error::Config("at most 500 local names and 32 forwarded domains".into()));
+        }
+        for r in &self.rewrites {
+            if clean_rewrite_name(&r.name).is_none() {
+                return Err(Error::Config(format!("“{}” is not a valid name (use nas.home or *.home)", r.name)));
+            }
+            if r.target.parse::<std::net::IpAddr>().is_err() && clean_domain(&r.target).is_none() {
+                return Err(Error::Config(format!("“{}” is neither an address nor a name", r.target)));
+            }
+        }
+        for f in &self.forwards {
+            if clean_domain(&f.domain).is_none() || parse_server(&f.server).is_none() {
+                return Err(Error::Config(format!(
+                    "forwarded domain “{}” → “{}” is not valid",
+                    f.domain, f.server
+                )));
+            }
+        }
+        if self.custom_rules.len() > 64 * 1024 {
+            return Err(Error::Config("custom rules are larger than 64 KB".into()));
+        }
+        cfg.filter.custom = self.custom_rules.clone();
+        cfg.filter
+            .lists
+            .retain(|l| self.local_lists.get(&l.name).is_none_or(|a| a != "removed"));
+        for l in &mut cfg.filter.lists {
+            if self.local_lists.contains_key(&l.name) {
+                l.enabled = false;
+            }
+        }
+        let now = crate::journal::now_unix();
+        for r in self.rules.iter().filter(|r| !r.expired(now)) {
+            match r.action.as_str() {
+                "allow" => cfg.filter.allow.push(r.domain.clone()),
+                "deny" => cfg.filter.deny.push(r.domain.clone()),
+                other => return Err(Error::Config(format!("unknown rule action {other}"))),
+            }
         }
         for l in &self.lists {
             cfg.filter.lists.push(ListSource {
@@ -121,6 +440,83 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_profile_follows_memory_unless_chosen() {
+        assert_eq!(auto_cache_profile(Some(512 << 20)), CacheProfile::LowMemory);
+        assert_eq!(auto_cache_profile(Some(2 << 30)), CacheProfile::Balanced);
+        assert_eq!(auto_cache_profile(Some(8 << 30)), CacheProfile::MaximumPerformance);
+        let st = Settings {
+            cache_profile: Some(CacheProfile::Gaming),
+            ..Default::default()
+        };
+        assert_eq!(st.apply(&Config::default()).unwrap().cache.profile, CacheProfile::Gaming);
+    }
+
+    #[test]
+    fn schedules_cross_midnight_and_belong_to_the_starting_day() {
+        let night = Schedule {
+            days: vec![4],
+            from_min: 22 * 60,
+            to_min: 7 * 60,
+        }; // Fridays 22:00 to Saturday 07:00
+        assert!(night.valid());
+        assert!(night.active(4, 23 * 60));
+        assert!(night.active(5, 3 * 60), "Saturday 03:00 is still Friday's window");
+        assert!(!night.active(5, 8 * 60));
+        assert!(!night.active(4, 3 * 60), "Friday 03:00 belongs to Thursday's window");
+        let day = Schedule {
+            days: vec![0, 1],
+            from_min: 8 * 60,
+            to_min: 15 * 60,
+        };
+        assert!(day.active(1, 8 * 60) && !day.active(1, 15 * 60) && !day.active(2, 9 * 60));
+        assert!(!Schedule {
+            days: vec![],
+            from_min: 1,
+            to_min: 2
+        }
+        .valid());
+        assert!(!Schedule {
+            days: vec![0],
+            from_min: 5,
+            to_min: 5
+        }
+        .valid());
+    }
+
+    #[test]
+    fn user_rules_apply_until_they_expire() {
+        let now = crate::journal::now_unix();
+        let st = Settings {
+            rules: vec![
+                UserRule {
+                    domain: "a.com".into(),
+                    action: "allow".into(),
+                    until_unix: None,
+                    created_unix: now,
+                },
+                UserRule {
+                    domain: "b.com".into(),
+                    action: "deny".into(),
+                    until_unix: Some(now + 60),
+                    created_unix: now,
+                },
+                UserRule {
+                    domain: "c.com".into(),
+                    action: "allow".into(),
+                    until_unix: Some(now - 1),
+                    created_unix: now,
+                },
+            ],
+            ..Default::default()
+        };
+        let cfg = st.apply(&Config::default()).unwrap();
+        assert_eq!(cfg.filter.allow, vec!["a.com"]);
+        assert_eq!(cfg.filter.deny, vec!["b.com"]);
+        assert_eq!(clean_domain(" *.Example.COM. ").as_deref(), Some("example.com"));
+        assert!(clean_domain("bad domain").is_none() && clean_domain("").is_none() && clean_domain("a..b").is_none());
+    }
 
     #[test]
     fn missing_file_means_no_overrides() {

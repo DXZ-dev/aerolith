@@ -10,8 +10,10 @@ name = "aerolithd"
 path = "src/main.rs"
 
 [dependencies]
+bytes = "1"
 aerolith-core.workspace = true
 dns-engine.workspace = true
+cache-engine.workspace = true
 filter-engine.workspace = true
 shared-api.workspace = true
 axum.workspace = true
@@ -29,6 +31,7 @@ if-addrs = "0.13"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -36,3 +39,5 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+filter-engine.workspace = true

@@ -76,7 +76,7 @@ fn classify(line: &str) -> Line {
     // Strip trailing inline comments in hosts/domain lists.
     let line = line.split(" #").next().unwrap_or(line).trim();
 
-    // AdGuard / ABP DNS syntax.
+    // ||domain^ (adblock-style DNS syntax).
     if line.starts_with("||") || line.starts_with("@@||") {
         let (kind, rest) = match line.strip_prefix("@@") {
             Some(r) => (RuleKind::Allow, r),
@@ -94,7 +94,7 @@ fn classify(line: &str) -> Line {
         {
             return Line::Unsupported;
         }
-        // `||203.0.113.5^` blocks an IP address: meaningful for AdGuard's response filtering,
+        // `||203.0.113.5^` blocks an IP address: meaningful only for filters that look at answers,
         // not for name-based DNS blocking.
         if domain.parse::<std::net::IpAddr>().is_ok() || domain.trim_matches(['[', ']']).parse::<std::net::Ipv6Addr>().is_ok() {
             return Line::Unsupported;
@@ -107,7 +107,7 @@ fn classify(line: &str) -> Line {
     if line.contains("##") || line.contains("#@#") || line.starts_with('/') || line.contains('$') || line.starts_with('|') {
         return Line::Unsupported;
     }
-    // AdGuard basic patterns without `||` (`.example.^`, `-tracker.net^`, `://host^`, `ads.example^`)
+    // Basic patterns without `||` (`.example.^`, `-tracker.net^`, `://host^`, `ads.example^`)
     // match parts of names, which name-based DNS blocking cannot do exactly.
     if line.contains('^') || line.starts_with(['.', '-']) || line.starts_with("://") {
         return Line::Unsupported;

@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, UdpSocket};
 use tokio::task::JoinHandle;
 
 const TCP_IDLE: Duration = Duration::from_secs(10);
@@ -93,7 +93,10 @@ async fn serve_tcp(listener: TcpListener, resolver: Arc<Resolver>, limit: Arc<to
     }
 }
 
-async fn tcp_conn(mut s: TcpStream, resolver: Arc<Resolver>, peer: std::net::IpAddr) -> std::io::Result<()> {
+async fn tcp_conn<S>(mut s: S, resolver: Arc<Resolver>, peer: std::net::IpAddr) -> std::io::Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     loop {
         let mut lb = [0u8; 2];
         match tokio::time::timeout(TCP_IDLE, s.read_exact(&mut lb)).await {
@@ -113,5 +116,66 @@ async fn tcp_conn(mut s: TcpStream, resolver: Arc<Resolver>, peer: std::net::IpA
         framed.extend_from_slice(&(out.len() as u16).to_be_bytes());
         framed.extend_from_slice(&out);
         s.write_all(&framed).await?;
+    }
+}
+
+/// DNS over TLS (RFC 7858) for your own devices: the same framing as DNS over TCP inside TLS.
+/// `allow` decides which peers may use it (the server is not an open resolver).
+pub struct DotServer {
+    pub addrs: Vec<SocketAddr>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl DotServer {
+    pub async fn start(
+        resolver: Arc<Resolver>,
+        listen: &[SocketAddr],
+        tls: Arc<rustls::ServerConfig>,
+        allow: fn(std::net::IpAddr) -> bool,
+    ) -> std::io::Result<Self> {
+        let mut s = Self {
+            addrs: vec![],
+            tasks: vec![],
+        };
+        let limit = Arc::new(tokio::sync::Semaphore::new(MAX_TCP_CONNECTIONS));
+        let acceptor = tokio_rustls::TlsAcceptor::from(tls);
+        for addr in listen {
+            let l = TcpListener::bind(addr).await?;
+            s.addrs.push(l.local_addr()?);
+            tracing::info!(addr = %l.local_addr()?, "DNS over TLS listening");
+            s.tasks
+                .push(tokio::spawn(serve_dot(l, resolver.clone(), acceptor.clone(), limit.clone(), allow)));
+        }
+        Ok(s)
+    }
+}
+
+impl Drop for DotServer {
+    fn drop(&mut self) {
+        self.tasks.iter().for_each(|t| t.abort());
+    }
+}
+
+async fn serve_dot(
+    listener: TcpListener,
+    resolver: Arc<Resolver>,
+    acceptor: tokio_rustls::TlsAcceptor,
+    limit: Arc<tokio::sync::Semaphore>,
+    allow: fn(std::net::IpAddr) -> bool,
+) {
+    loop {
+        let Ok((stream, peer)) = listener.accept().await else { continue };
+        if !allow(peer.ip()) {
+            continue;
+        }
+        let Ok(permit) = limit.clone().try_acquire_owned() else { continue };
+        let (resolver, acceptor) = (resolver.clone(), acceptor.clone());
+        tokio::spawn(async move {
+            // A client that does not finish the handshake quickly is dropped.
+            if let Ok(Ok(tls)) = tokio::time::timeout(Duration::from_secs(5), acceptor.accept(stream)).await {
+                let _ = tcp_conn(tls, resolver, peer.ip()).await;
+            }
+            drop(permit);
+        });
     }
 }
