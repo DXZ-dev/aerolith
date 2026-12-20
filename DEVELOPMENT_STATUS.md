@@ -43,6 +43,8 @@ logs in, reconfigures, upgrades, rejects a tampered archive and purges.
 - The VM had no DNS servers configured in systemd-resolved; Claude set `resolvectl dns eth0 1.1.1.1`
   (runtime only, lost on reboot) to install curl and jq. The VM's own resolver config is otherwise untouched.
 
+- 2026-12-19: upgraded to 0.1.4 from CI artifact (sha 153777c9…); `session_hours` raised 12 → 720
+  (backup /etc/aerolith/aerolith.toml.before-sessions); DB migration 4 applied; blocking and resolution OK.
+
 ## Exact next task
-1. Validate v0.1.4 on the VM from the CI artifact (raise its `session_hours` to 720 with a backup), then tag v0.1.4 (draft release).
-2. Next server work: DoH/DoT upstreams, DHCP lease import for device names, gateway mode design (shaping, profiles).
+1. Next server work: DoH/DoT upstreams, DHCP lease import for device names, gateway mode design (shaping, profiles).

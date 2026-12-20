@@ -15,6 +15,8 @@ Format: Keep a Changelog. Versioning: SemVer.
 - Gaming, Streaming, Downloads and Adaptive network: per-device service detection from DNS lookups
   (about 100 known services). Only counters are kept in memory; no browsing history is stored.
 - Bandwidth: real traffic of the server's interfaces, sampled every 5 s.
+### Fixed
+- `install.sh` without a terminal (e.g. over non-interactive SSH) now asks for `--yes` instead of failing on `/dev/tty`.
 - Diagnostics: router, internet (IPv4/IPv6), each resolver, resolution through AEROLITH and HTTPS,
   with a plain-language summary of where a problem is.
 - Smart routing (routing table, gateway), Server manager (CPU, memory, disk, uptime) and

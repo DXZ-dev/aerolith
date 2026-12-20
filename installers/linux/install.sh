@@ -177,7 +177,7 @@ fi
 if [[ $ASSUME_YES -eq 0 ]]; then
   if [[ -t 0 ]]; then
     read -r -p "Continue? [y/N] " ans
-  elif [[ -r /dev/tty ]]; then
+  elif (: </dev/tty) 2>/dev/null; then
     read -r -p "Continue? [y/N] " ans </dev/tty
   else
     die "no terminal for confirmation; re-run with --yes"
