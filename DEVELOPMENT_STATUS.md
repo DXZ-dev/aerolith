@@ -37,7 +37,7 @@ logs in, reconfigures, upgrades, rejects a tampered archive and purges.
 - Hardware sizing adapts the cache profile and the query-log size; worker threads follow the CPUs the runtime sees. Not tested on a real VPS other than the LXC test VM.
 - 2026-12-20 batch (pause, presets, device filter, threat set, secure-DNS and generated-name detection, weekly report, server sync): tested end to end on the VM with temporary instances. Not done: per-device traffic bytes (needs gateway mode or router counters), OpenWrt build, publicly trusted certificates, real game-server ping, mobile app. A newly-registered-domains list was not added because no verified source URL exists.
 - Automatic profiles (2026-12-20): activity is inferred from DNS lookups of known services (10-minute window, 3+ lookups); it cannot see traffic, and only the built-in service list is recognised. Blocking affects new lookups only.
-- Releases up to v0.1.4 are **drafts**; 0.1.5 was pushed on 2026-12-20 (owner authorised); no 0.1.5 release yet.
+- Releases: v0.1.5 was published on 2026-12-20; 0.1.6 (this round: automatic profiles, everyday controls, threat protection, sync, customizable overview, Spanish/English, hardware sizing, network scan) is cut from green CI. The `install.sh` asset of v0.1.5 still has the VERSION bug; 0.1.6 ships the fixed one.
 - TLS is self-signed or admin-provided (no ACME). Releases verified by checksum only (no signatures).
 - DNSSEC is checked per resolver but not validated locally; DoQ and Unbound recursion are not implemented.
 - Gateway mode (shaping, per-device bandwidth, game ping/jitter, profiles that change traffic) is designed (docs/GATEWAY_MODE.md) and

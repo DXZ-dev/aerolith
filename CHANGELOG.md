@@ -2,6 +2,8 @@
 Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
+
+## [0.1.6] - 2026-12-20
 ### Added
 - Customizable Overview: add, hide, drag, reorder and resize cards (saved in the browser); new cards for connected devices, internet speed (light automatic test, schedule you choose), services and sites that are slow or unreachable today, and the network scan.
 - Spanish and English interface with a language selector (follows the browser by default).
@@ -24,7 +26,7 @@ Format: Keep a Changelog. Versioning: SemVer.
 ### Removed
 - The Windows edition (owner decision 2026-12-20).
 
-## [0.1.5] - unreleased (running on the test VM)
+## [0.1.5] - 2026-12-20
 ### Added
 - Automatic resolver selection on by default: measures Cloudflare, Google, Quad9, OpenDNS and your own
   resolvers every 10 minutes (configurable), keeps the best first with two backups, hysteresis 15 % / 2 ms twice in a row.
