@@ -407,7 +407,9 @@ async fn survives_random_and_mutated_packets() {
                 pkt.truncate((next() as usize) % pkt.len());
             }
         }
-        let _ = tokio::time::timeout(Duration::from_secs(3), resolver.handle_bytes_from(&pkt, client)).await.expect("no packet may hang the resolver");
+        let _ = tokio::time::timeout(Duration::from_secs(3), resolver.handle_bytes_from(&pkt, client))
+            .await
+            .expect("no packet may hang the resolver");
     }
     let ok = ask_udp(server.udp_addrs[0], &query("still.example.com.", RecordType::A)).await;
     assert_eq!(ok.response_code(), ResponseCode::NoError, "the server still answers after garbage");
