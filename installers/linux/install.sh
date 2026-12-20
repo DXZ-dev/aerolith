@@ -11,7 +11,7 @@
 set -euo pipefail
 
 REPO="DXZ-dev/aerolith"
-VERSION="latest"
+WANT_VERSION="latest"
 ARCHIVE=""
 SHA256=""
 DNS_LISTEN=()
@@ -53,7 +53,7 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --version) VERSION="${2:?}"; shift 2 ;;
+    --version) WANT_VERSION="${2:?}"; shift 2 ;;
     --repo) REPO="${2:?}"; shift 2 ;;
     --archive) ARCHIVE="${2:?}"; shift 2 ;;
     --sha256) SHA256="${2:?}"; shift 2 ;;
@@ -69,7 +69,7 @@ done
 
 [[ $EUID -eq 0 ]] || die "run as root (sudo $0 ...)"
 [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "invalid --repo"
-[[ "$VERSION" == latest || "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || die "invalid --version"
+[[ "$WANT_VERSION" == latest || "$WANT_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || die "invalid --version"
 for a in "${DNS_LISTEN[@]}"; do
   [[ "$a" =~ ^([0-9.]+|\[[0-9a-fA-F:]+\]):[0-9]+$ ]] || die "invalid --dns-listen address: $a"
 done
@@ -131,7 +131,7 @@ if [[ -n "$ARCHIVE" ]]; then
   cp "$ARCHIVE" "$TMP/pkg.tar.gz"
   verify_sha "$TMP/pkg.tar.gz" "$SHA256"
 else
-  api="https://api.github.com/repos/$REPO/releases/$([[ $VERSION == latest ]] && echo latest || echo "tags/$VERSION")"
+  api="https://api.github.com/repos/$REPO/releases/$([[ $WANT_VERSION == latest ]] && echo latest || echo "tags/$WANT_VERSION")"
   say "Fetching release metadata from $api"
   curl -fsSL --proto '=https' -H 'Accept: application/vnd.github+json' "$api" -o "$TMP/release.json" \
     || die "could not fetch release metadata (no published release yet, or no network)"
