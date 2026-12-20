@@ -32,7 +32,7 @@ CI: fmt + clippy + 35 tests on ubuntu; `linux-install` job installs, queries wit
 logs in, reconfigures, upgrades, rejects a tampered archive and purges.
 
 ## Not done / known limitations
-- Router integration is MikroTik only and read-only (no per-device traffic yet: that needs accounting or kid-control enabled on the router). It was tested against a simulated RouterOS, not a real one. Not started: other vendors (OpenWrt/ubus, UniFi, SNMP for generic switches), smart-home devices, firewall-style reports.
+- Router integration (MikroTik, OpenWrt, SNMP v2c) is read-only (no per-device traffic yet: that needs accounting or kid-control enabled on the router). It was tested against a simulated RouterOS, not a real one. Not started: other vendors (OpenWrt/ubus, UniFi, SNMP for generic switches), smart-home devices, firewall-style reports.
 - Spanish covers the interface labels and the fixed texts the server sends (scan, speed, services); the long network-doctor findings and some error messages are still English. The Overview layout is per browser, not per server.
 - Speed numbers come from a light 5 MB/1 MB test against a public speed-test endpoint (about 144 MB a day on the default hourly schedule; can be turned off). Service status is reachability and response time from this server only.
 - Hardware sizing adapts the cache profile and the query-log size; worker threads follow the CPUs the runtime sees. Not tested on a real VPS other than the LXC test VM.

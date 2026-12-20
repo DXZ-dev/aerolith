@@ -108,7 +108,7 @@ impl Control {
         self.resolver.set_filter_off(ips_for(off.iter()));
     }
 
-    async fn pause(&self, key: Option<String>, minutes: u32) -> Result<serde_json::Value, ApiError> {
+    pub(super) async fn pause(&self, key: Option<String>, minutes: u32) -> Result<serde_json::Value, ApiError> {
         if !(1..=24 * 60).contains(&minutes) {
             return Err(bad("pause between 1 minute and 24 hours"));
         }
@@ -133,7 +133,7 @@ impl Control {
         Ok(json!({ "ok": true, "until_unix": until }))
     }
 
-    async fn resume(&self, key: Option<String>) -> Result<serde_json::Value, ApiError> {
+    pub(super) async fn resume(&self, key: Option<String>) -> Result<serde_json::Value, ApiError> {
         let key = match key.as_deref().map(str::trim).filter(|k| !k.is_empty() && *k != "*") {
             Some(k) => Some(clean_key(k)?),
             None => None,
@@ -185,7 +185,7 @@ impl Control {
         Ok(json!({ "ok": true }))
     }
 
-    async fn apply_preset(&self, key: String, preset: String) -> Result<serde_json::Value, ApiError> {
+    pub(super) async fn apply_preset(&self, key: String, preset: String) -> Result<serde_json::Value, ApiError> {
         let key = clean_key(&key)?;
         if preset == "none" {
             return self.set_device_policy(key, vec![], None, None).await;

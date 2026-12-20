@@ -79,6 +79,8 @@ pub struct Settings {
     pub speed_every_min: Option<u32>,
     /// Routers and switches AEROLITH reads from (read-only; see [`RouterCfg`]).
     pub routers: Vec<RouterCfg>,
+    /// Named groups of devices (name -> device keys: MAC or IP) so one action reaches all of them.
+    pub groups: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// Where alerts go and which events send one.
@@ -624,6 +626,19 @@ impl Settings {
                 return Err(Error::Config(
                     "sync needs the main server's https address, a token and 1 to 1440 minutes".into(),
                 ));
+            }
+        }
+        if self.groups.len() > 32 {
+            return Err(Error::Config("at most 32 device groups".into()));
+        }
+        for (name, members) in &self.groups {
+            if name.trim().is_empty() || name.chars().count() > 40 || name.contains(|c: char| c.is_control() || c == '/') {
+                return Err(Error::Config("a group needs a name of up to 40 characters".into()));
+            }
+            if members.len() > 64 || members.iter().any(|k| !valid_device_key(k)) {
+                return Err(Error::Config(format!(
+                    "group “{name}” has too many devices or one that is not a MAC or IP address"
+                )));
             }
         }
         if self.routers.len() > 16 {

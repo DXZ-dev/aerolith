@@ -405,7 +405,9 @@ pub fn category(
         return Some(("network equipment", "device name"));
     }
     // What it asks for is stronger evidence than the maker of its network card.
-    if let Some((kind, _)) = smart.first() {
+    // A phone also looks these names up when it runs the brand's app, and phones use private (random)
+    // addresses, so those are not typed from this.
+    if let Some((kind, _)) = smart.first().filter(|_| !randomized) {
         return Some((kind, "smart-home services it looks up"));
     }
     match vendor_cat {

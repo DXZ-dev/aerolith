@@ -1840,6 +1840,7 @@ pub mod backup;
 mod doctor;
 mod family;
 mod games;
+mod groups;
 mod internet;
 mod local;
 mod metrics;
@@ -2069,6 +2070,7 @@ pub fn routes(ctl: Ctl, app: shared_api::AppState) -> Router {
         .merge(internet::routes())
         .merge(scan::routes())
         .merge(routers::routes())
+        .merge(groups::routes())
         .merge(sync::routes())
         .merge(doctor::routes())
         .merge(metrics::routes())

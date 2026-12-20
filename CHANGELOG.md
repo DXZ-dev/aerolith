@@ -2,7 +2,17 @@
 Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
+
+## [0.1.7] - 2026-12-20
+### Fixed
+- Spanish interface: about a third of the translations in 0.1.6 were attached to the wrong English text (an off-by-one in how they were generated), so many labels and notes in Local DNS, Blocklist sources, Settings and Devices showed the wrong sentence. They are realigned and re-checked.
+- Gateway setup: the permission step is now commands that can be pasted as they are.
+
 ### Added
+- Routers and switches also via OpenWrt (ubus over HTTPS) and any switch or router with SNMP v2c (read-only GET-NEXT), besides MikroTik. See docs/ROUTERS.md.
+- Smart-home devices are recognised from the cloud services they look up (cameras, plugs and bulbs, speakers, TVs, robot vacuums); the scan warns when several share the network with computers.
+- Device groups: pause, give a profile to, or resume several devices at once.
+- Query log export to CSV or JSON (cells that a spreadsheet could run as a formula are neutralised).
 - Routers and switches: read-only connection to MikroTik RouterOS 7 (REST API) showing model, load, interface rates and DHCP leases; host names from the router's DHCP server are offered as device names. Private https addresses only, passwords never shown. Tested against simulated RouterOS answers (unit tests and an end-to-end run), not yet against a real router.
 - Unnamed devices show the maker of their network card as their name.
 

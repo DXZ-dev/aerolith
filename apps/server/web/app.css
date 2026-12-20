@@ -393,3 +393,6 @@ label.chk { display: flex; flex-direction: row; align-items: center; gap: 10px; 
 .ov-item .card { overflow-wrap: anywhere; }
 .ov-item.editing { padding-top: 46px; }
 .ov-item.editing .ov-tools { top: 6px; right: 6px; left: 6px; justify-content: flex-end; }
+a.btn { display: inline-block; text-decoration: none; background: transparent; color: var(--text); border: 1px solid var(--line-2); border-radius: 12px; padding: 10px 16px; font: 600 13.5px/1.2 var(--font); cursor: pointer; }
+a.btn:hover { background: rgba(255, 255, 255, .06); }
+a.btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }

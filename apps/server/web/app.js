@@ -570,7 +570,7 @@ const SCREENS = {
     const save = h("button", { type: "button", onclick: async () => { try { await api("/querylog", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: sel.value, days: Number(days.value) }) }); msg.textContent = "Saved."; reload(); } catch (e) { msg.textContent = e.message; } } }, "Save");
     const clear = h("button", { type: "button", class: "quiet danger", onclick: async () => { if (!confirm("Delete every recorded query, in memory and on disk?")) return; try { await api("/querylog", { method: "DELETE" }); msg.textContent = "Cleared."; reload(); } catch (e) { msg.textContent = e.message; } } }, "Clear the log");
     return [
-      head("Query log", "Every lookup: which device asked for what, and what AEROLITH did. Use Block or Allow to add a rule from a row."),
+      head("Query log", "Every lookup: which device asked for what, and what AEROLITH did. Use Block or Allow to add a rule from a row.", h("a", { class: "btn quiet", href: "/api/v1/querylog/export?format=csv&limit=5000", download: "aerolith-query-log.csv", title: "The last 5000 lookups, opens in a spreadsheet" }, "Export CSV")),
       card(null, null,
         h("div", { class: "filters" }, who, what, text, h("label", { class: "opt-inline" }, live, h("span", {}, "Live"))),
         h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Time", "Device", "Domain", "Type", "Result", "Time taken", ""].map((t) => h("th", {}, t)))), rows)),
@@ -758,6 +758,7 @@ const SCREENS = {
             h("td", { class: "r actions" }, !x.is_router && x.category !== "this server" ? (x.paused_until ? h("button", { class: "quiet small-btn", type: "button", onclick: () => doResume(x.key) }, "Resume") : pauseSel(x.key, x.name || String(x.ip))) : null, !x.is_router && x.category !== "this server" ? h("button", { class: "quiet small-btn", type: "button", onclick: () => policyDialog(x, () => render(true)) }, x.policy ? "Limits ●" : "Limits") : null, h("button", { class: "quiet small-btn", type: "button", onclick: () => rename(x) }, "Rename")))))))
           : h("p", { class: "empty" }, "No devices seen yet. Devices appear when they talk to this server or send it DNS queries."), msg,
         h("p", { class: "note" }, "Counters reset when the service restarts. Only counts are kept — never a list of visited sites. Devices seen only through IPv6 are listed under their IPv6 address."))),
+      h("div", { class: "section" }, await groupsPanel(d.devices).catch((e) => card("Device groups", null, h("p", { class: "err" }, e.message)))),
       h("div", { class: "section" }, await autoProfilesPanel(d.devices).catch((e) => card("Automatic profiles", null, h("p", { class: "err" }, e.message)))),
     ];
   },
@@ -1337,6 +1338,34 @@ async function syncPanel() {
         s.following ? h("button", { type: "button", class: "quiet", onclick: () => call(() => post("/sync/now", {}), (r) => (r.changed ? "Settings copied." : "Already up to date.")) }, "Sync now") : null,
         s.following ? h("button", { type: "button", class: "quiet", onclick: () => call(() => api("/sync", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ off: true }) }), () => "Stopped following.") }, "Stop following") : null)),
     h("p", { class: "note" }, "Shared: " + s.shares + ". Never shared: " + s.never_shared + ". Create the token on the main server (Settings → Account and security → API tokens, read-only). While following, local changes to shared settings are replaced at the next sync."), msg);
+}
+
+async function groupsPanel(devices) {
+  const g = await api("/groups");
+  const msg = h("p", { class: "note", role: "status" });
+  const J = { "Content-Type": "application/json" };
+  const run = async (fn, ok) => { try { await fn(); msg.className = "ok-text"; msg.textContent = ok; setTimeout(() => render(true), 900); } catch (e) { msg.className = "err"; msg.textContent = e.message; } };
+  const nameOf = (k) => { const x = devices.find((d) => d.key === k || String(d.ip) === k); return x && x.name ? x.name : k; };
+  const enc = (n) => encodeURIComponent(n);
+  const rows = g.groups.map((x) => {
+    const preset = h("select", { "aria-label": "Profile" }, h("option", { value: "" }, "Profile…"), ...[["bedtime", "Bedtime"], ["school", "School hours"], ["work", "Work focus"], ["guest", "Guest"], ["none", "No limits"]].map(([v, t]) => h("option", { value: v }, t)));
+    preset.onchange = () => { if (preset.value) run(() => post("/groups/" + enc(x.name) + "/preset", { preset: preset.value }), "Profile applied to the group."); };
+    return h("tr", {}, h("td", {}, h("b", {}, x.name), h("div", { class: "small" }, x.members.length ? x.members.map(nameOf).join(", ") : "No devices")),
+      h("td", { class: "r actions" }, preset,
+        h("button", { class: "quiet small-btn", type: "button", onclick: () => run(() => post("/groups/" + enc(x.name) + "/pause", { minutes: 60 }), "Group paused for 1 hour.") }, "Pause 1 h"),
+        h("button", { class: "quiet small-btn", type: "button", onclick: () => run(() => post("/groups/" + enc(x.name) + "/resume", {}), "Group resumed.") }, "Resume"),
+        h("button", { class: "quiet small-btn", type: "button", onclick: () => { if (confirm("Delete this group? The devices are not changed.")) run(() => api("/groups/" + enc(x.name), { method: "DELETE" }), "Group deleted."); } }, "Delete")));
+  });
+  const name = h("input", { type: "text", maxlength: 40, placeholder: "Group name, e.g. Kids", "aria-label": "Group name" });
+  const real = devices.filter((x) => !x.is_router && x.category !== "this server");
+  const boxes = real.map((x) => ({ k: x.mac || String(x.ip), el: h("input", { type: "checkbox" }), t: `${x.name || "Unnamed device"} (${x.ip})` }));
+  const add = (ev) => { ev.preventDefault(); run(() => api("/groups", { method: "PUT", headers: J, body: JSON.stringify({ name: name.value, members: boxes.filter((b) => b.el.checked).map((b) => b.k) }) }), "Group saved."); };
+  return card("Device groups", "Act on several devices at once",
+    g.groups.length ? h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {}, rows))) : h("p", { class: "empty" }, "No groups yet."),
+    h("form", { class: "stack", onsubmit: add }, h("h3", {}, "New group"), h("label", {}, "Name", name),
+      h("fieldset", { class: "optrow" }, h("legend", {}, "Devices"), ...boxes.map((b) => h("label", { class: "chk" }, b.el, b.t))),
+      h("div", { class: "btn-row" }, h("button", { type: "submit" }, "Save group"))),
+    h("p", { class: "note" }, g.note), msg);
 }
 
 async function autoProfilesPanel(devices) {

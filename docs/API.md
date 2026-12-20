@@ -63,6 +63,8 @@ measured are `null`, never invented. Every change made through the API is record
 | GET/PUT | `/sync`, GET `/sync/export`, POST `/sync/now` | Follow another AEROLITH server (read-only token) |
 | GET | `/internet` | Light speed test results and the status of popular services; POST `/internet/test` (`speed` or `services`), PUT `/internet/settings` (`speed_every_min`) |
 | GET/PUT | `/routers` | Routers and switches read by AEROLITH (`kind` mikrotik, openwrt or snmp); PUT adds or updates one (`name`, `kind`, `url` private address, `user`, `password`), DELETE `/routers/{id}`, POST `/routers/{id}/poll`. See docs/ROUTERS.md |
+| GET/PUT | `/groups` | Device groups; DELETE `/groups/{name}`, POST `/groups/{name}/preset` (`preset`), `/groups/{name}/pause` (`minutes`), `/groups/{name}/resume` |
+| GET | `/querylog/export` | `format=csv` (default) or `json`, optional `client`, `q`, `outcome`, `limit` (up to 20000) |
 | GET | `/scan`, `/hardware` | Last network scan with suggestions; machine detection and sizing; POST `/scan/run` |
 | GET/PUT | `/auto-profiles` | Automatic profiles: rules, the ones active now, templates (PUT replaces the list). `/devices` also carries each device's `activity` |
 | GET/PUT | `/alerts` | Alert channels and events (secrets never returned); POST `/alerts/test` |
