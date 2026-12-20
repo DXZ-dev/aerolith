@@ -3,6 +3,7 @@ Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
 ### Added
+- Automatic profiles: each device shows what it is doing now (gaming, streaming, videos, social, downloading, browsing, idle) from its recent DNS lookups, and rules can block categories while it happens (for example, pause downloads elsewhere while someone games). Starts and ends are journaled. Telegram added to the known services.
 - Glass interface: translucent blurred panels over an animated depth background, smoother interactions, Ctrl+K screen search; respects reduced motion.
 - Query log (memory or disk, retention and privacy choices), Local DNS (names, wildcards, forwards, safe search), regex rules and categorised blocklists.
 - Protection options: blocked-name answer mode and a per-device rate limit.

@@ -80,6 +80,9 @@ pub struct Resolver {
 pub struct ClientPolicy {
     pub blocked: Vec<crate::clients::Category>,
     pub until_unix: i64,
+    /// Categories blocked on top of `blocked`, with no deadline of their own (the server removes
+    /// them itself, for example when an automatic profile ends).
+    pub also: Vec<crate::clients::Category>,
 }
 
 /// Outcome of handling one request, for logging/statistics by the caller.
@@ -191,10 +194,16 @@ impl Resolver {
         let Some(p) = pol.get(&client) else {
             return false;
         };
+        let Some((_, cat)) = crate::clients::detect(name) else {
+            return false;
+        };
+        if p.also.contains(&cat) {
+            return true;
+        }
         if p.until_unix != 0 && p.until_unix <= aerolith_core::journal::now_unix() {
             return false;
         }
-        crate::clients::detect(name).is_some_and(|(_, c)| p.blocked.contains(&c))
+        p.blocked.contains(&cat)
     }
 
     pub async fn handle_bytes_from(&self, wire: &[u8], client: std::net::IpAddr) -> Option<(Message, Outcome)> {

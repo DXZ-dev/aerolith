@@ -63,6 +63,8 @@ pub struct Settings {
     pub alerts: Option<Alerts>,
     /// Hardware addresses of devices already seen, so a new one can be announced.
     pub known_devices: Vec<String>,
+    /// Rules that change what is blocked while a device is doing something (see [`AutoProfile`]).
+    pub auto_profiles: Vec<AutoProfile>,
 }
 
 /// Where alerts go and which events send one.
@@ -74,6 +76,60 @@ pub struct Alerts {
     pub webhook_url: Option<String>,
     /// dns_down, dns_recovered, list_failed, new_device, anomaly, backup_failed
     pub events: Vec<String>,
+}
+
+/// "While a device is doing `when`, block `block` on `target` for at least `hold_min` minutes."
+/// The activity is read from DNS lookups of known services in the last few minutes; blocking only
+/// affects new lookups, so connections already open keep working.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AutoProfile {
+    pub name: String,
+    pub enabled: bool,
+    /// Category that triggers the rule (one of [`POLICY_CATEGORIES`]).
+    pub when: String,
+    /// Devices (MAC or IP) whose activity triggers it; any device when empty.
+    #[serde(default)]
+    pub devices: Vec<String>,
+    /// Categories blocked while it is active.
+    pub block: Vec<String>,
+    /// `same_device` (the one doing the activity) or `other_devices` (everyone else).
+    pub target: String,
+    /// Minutes the block stays after the activity was last seen.
+    pub hold_min: u32,
+}
+
+impl AutoProfile {
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        let name = self.name.trim();
+        if name.is_empty() || name.chars().count() > 60 {
+            return Err("the profile needs a name of up to 60 characters".into());
+        }
+        if !POLICY_CATEGORIES.contains(&self.when.as_str()) {
+            return Err(format!("“{}” is not a known activity", self.when));
+        }
+        if self.block.is_empty() || self.block.iter().any(|c| !POLICY_CATEGORIES.contains(&c.as_str())) {
+            return Err("choose at least one known category to block".into());
+        }
+        if !matches!(self.target.as_str(), "same_device" | "other_devices") {
+            return Err("the target must be the same device or the other devices".into());
+        }
+        if self.target == "same_device" && self.block.contains(&self.when) {
+            return Err("a profile cannot block, on the same device, the activity that triggers it".into());
+        }
+        if !(1..=240).contains(&self.hold_min) {
+            return Err("the block must last between 1 and 240 minutes".into());
+        }
+        if self.devices.len() > 64
+            || self.devices.iter().any(|d| {
+                let d = d.trim();
+                d.parse::<std::net::IpAddr>().is_err() && !(d.len() == 17 && d.split(':').count() == 6)
+            })
+        {
+            return Err("devices must be MAC or IP addresses (at most 64)".into());
+        }
+        Ok(())
+    }
 }
 
 pub const ALERT_EVENTS: [&str; 6] = ["dns_down", "dns_recovered", "list_failed", "new_device", "anomaly", "backup_failed"];
@@ -379,6 +435,12 @@ impl Settings {
             {
                 return Err(Error::Config("the Telegram token or chat id is not valid".into()));
             }
+        }
+        if self.auto_profiles.len() > 20 {
+            return Err(Error::Config("at most 20 automatic profiles".into()));
+        }
+        for p in &self.auto_profiles {
+            p.validate().map_err(Error::Config)?;
         }
         if self.known_devices.len() > 4096 {
             return Err(Error::Config("too many known devices".into()));

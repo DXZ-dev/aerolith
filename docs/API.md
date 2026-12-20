@@ -56,6 +56,7 @@ measured are `null`, never invented. Every change made through the API is record
 | GET/POST | `/auth/2fa`, `/auth/2fa/begin`, `/enable`, `/disable` | Two-factor codes |
 | GET/POST/DELETE | `/tokens`, `/tokens/{id}` | API tokens (`aer_…`, scope read or admin); not manageable with a token |
 | POST | `/qr` | `{text}` → `{svg}` |
+| GET/PUT | `/auto-profiles` | Automatic profiles: rules, the ones active now, templates (PUT replaces the list). `/devices` also carries each device's `activity` |
 | GET/PUT | `/alerts` | Alert channels and events (secrets never returned); POST `/alerts/test` |
 | GET | `/anomalies` | Unusual device behaviour seen recently |
 | GET | `/doctor`, `/report?days=` | Network doctor findings; usage report |

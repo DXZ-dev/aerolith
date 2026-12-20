@@ -1538,6 +1538,7 @@ impl Control {
                     "is_router": gw.as_ref().is_some_and(|(g, _)| IpAddr::V4(*g) == ip),
                     "policy": self.settings.lock().device_policies.get(&key).filter(|p| p.until_unix.is_none_or(|u| u > now)),
                     "uses_aerolith": c.is_some(),
+                    "activity": auto::describe(c, now),
                     "queries": c.map(|c| c.queries),
                     "blocked": c.map(|c| c.blocked),
                     "first_seen_unix": c.map(|c| c.first_seen_unix),
@@ -1558,7 +1559,8 @@ impl Control {
     /// Rebuilds the resolver's per-address policies from the per-device ones (devices change address).
     pub fn refresh_policies(&self) {
         let pol = self.settings.lock().device_policies.clone();
-        if pol.is_empty() {
+        let auto = auto::overlay();
+        if pol.is_empty() && auto.is_empty() {
             self.resolver.set_policies(Default::default());
             return;
         }
@@ -1585,9 +1587,20 @@ impl Control {
                     dns_engine::resolver::ClientPolicy {
                         blocked: blocked.clone(),
                         until_unix: p.until_unix.unwrap_or(0),
+                        also: vec![],
                     },
                 );
             }
+        }
+        // Categories blocked for now by automatic profiles, on top of the manual ones.
+        for (ip, cats) in auto {
+            map.entry(ip)
+                .or_insert_with(|| dns_engine::resolver::ClientPolicy {
+                    blocked: vec![],
+                    until_unix: 0,
+                    also: vec![],
+                })
+                .also = cats;
         }
         self.resolver.set_policies(map);
     }
@@ -1786,6 +1799,7 @@ pub(crate) async fn lookup(r: &Resolver, host: &str, t: hickory_proto::rr::Recor
 // ----- HTTP routes (behind the login guard) -----
 
 mod alerts;
+mod auto;
 pub mod backup;
 mod doctor;
 mod games;
@@ -2009,6 +2023,7 @@ pub fn routes(ctl: Ctl, app: shared_api::AppState) -> Router {
         .merge(backup::routes())
         .merge(games::routes())
         .merge(alerts::routes())
+        .merge(auto::routes())
         .merge(doctor::routes())
         .merge(metrics::routes())
         .merge(protect::routes())
@@ -2082,10 +2097,11 @@ pub fn spawn_background(ctl: Ctl) -> Vec<tokio::task::JoinHandle<()>> {
     ctl3.apply_local();
     ctl3.apply_protect();
     let al = alerts::spawn(ctl3.clone());
+    let au = auto::spawn(ctl3.clone());
     let gm = games::spawn(ctl3.clone());
     let bk = backup::spawn(ctl3.clone());
     let ql = qlog::spawn(ctl3.clone());
-    vec![t, a, e, netcheck, ql, bk, gm, al, crate::health::HealthState::spawn(ctl3)]
+    vec![t, a, e, netcheck, ql, bk, gm, al, au, crate::health::HealthState::spawn(ctl3)]
 }
 
 /// Updates lists that were never downloaded or are older than a day; checks hourly.

@@ -112,6 +112,11 @@ pub const SERVICES: &[(&str, &str, Category)] = &[
     ("twitter.com", "X", Category::Social),
     ("snapchat.com", "Snapchat", Category::Social),
     ("reddit.com", "Reddit", Category::Social),
+    ("telegram.org", "Telegram", Category::Social),
+    ("t.me", "Telegram", Category::Social),
+    ("telegram.me", "Telegram", Category::Social),
+    ("cdn-telegram.org", "Telegram", Category::Social),
+    ("telesco.pe", "Telegram", Category::Social),
     // Large downloads and updates
     ("windowsupdate.com", "Windows Update", Category::Downloads),
     ("delivery.mp.microsoft.com", "Windows Update", Category::Downloads),
@@ -157,6 +162,49 @@ pub struct ServiceUse {
     pub last_seen_unix: i64,
 }
 
+/// Minutes of per-category history kept for each device (a ring of one-minute buckets).
+pub const RING_MINUTES: usize = 16;
+
+/// One minute of lookups: per category (in `Category::ALL` order) plus every lookup.
+#[derive(Debug, Clone, Copy, Default)]
+struct Bucket {
+    minute: i64,
+    cat: [u32; 5],
+    all: u32,
+}
+
+/// What a device did lately, from the lookups of the last few minutes.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct Activity {
+    /// Lookups of known services per category in the window.
+    pub by_category: [u32; 5],
+    /// Every lookup in the window, known service or not.
+    pub lookups: u32,
+}
+
+impl Activity {
+    /// The category with most lookups, if it reaches `min_lookups`. Ties go to the first of
+    /// gaming, downloads, streaming, video, social (what is most sensitive to delay first).
+    pub fn dominant(&self, min_lookups: u32) -> Option<Category> {
+        const ORDER: [Category; 5] = [
+            Category::Gaming,
+            Category::Downloads,
+            Category::Streaming,
+            Category::Video,
+            Category::Social,
+        ];
+        let n = |c: Category| self.by_category[Category::ALL.iter().position(|x| *x == c).unwrap_or(0)];
+        let best = ORDER.into_iter().map(n).max().unwrap_or(0);
+        (best >= min_lookups.max(1))
+            .then(|| ORDER.into_iter().find(|c| n(*c) == best))
+            .flatten()
+    }
+
+    pub fn count(&self, c: Category) -> u32 {
+        self.by_category[Category::ALL.iter().position(|x| *x == c).unwrap_or(0)]
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ClientStats {
     pub queries: u64,
@@ -170,9 +218,27 @@ pub struct ClientStats {
     pub first_seen_unix: i64,
     pub last_seen_unix: i64,
     pub services: HashMap<&'static str, ServiceUse>,
+    #[serde(skip)]
+    ring: [Bucket; RING_MINUTES],
 }
 
 impl ClientStats {
+    /// Lookups of the last `window_min` minutes (1 to `RING_MINUTES`) up to `now_unix`.
+    pub fn activity(&self, now_unix: i64, window_min: u32) -> Activity {
+        let now_min = now_unix.div_euclid(60);
+        let w = i64::from(window_min.clamp(1, RING_MINUTES as u32));
+        let mut a = Activity::default();
+        for b in &self.ring {
+            if b.minute > now_min - w && b.minute <= now_min {
+                for (i, n) in b.cat.iter().enumerate() {
+                    a.by_category[i] += n;
+                }
+                a.lookups += b.all;
+            }
+        }
+        a
+    }
+
     /// Sums the counters of several addresses of the same device (e.g. its IPv4 and IPv6 ones).
     pub fn merged(parts: &[&ClientStats]) -> ClientStats {
         let mut out = ClientStats::default();
@@ -187,6 +253,22 @@ impl ClientStats {
                 out.first_seen_unix.min(p.first_seen_unix)
             };
             out.last_seen_unix = out.last_seen_unix.max(p.last_seen_unix);
+            for b in p.ring.iter().filter(|b| b.all > 0) {
+                let slot = &mut out.ring[b.minute.rem_euclid(RING_MINUTES as i64) as usize];
+                if slot.minute != b.minute {
+                    if slot.all > 0 && slot.minute > b.minute {
+                        continue;
+                    }
+                    *slot = Bucket {
+                        minute: b.minute,
+                        ..Default::default()
+                    };
+                }
+                for i in 0..5 {
+                    slot.cat[i] += b.cat[i];
+                }
+                slot.all += b.all;
+            }
             for (name, u) in &p.services {
                 let e = out.services.entry(*name).or_insert(ServiceUse {
                     category: u.category,
@@ -231,6 +313,22 @@ impl Clients {
         c.blocked += blocked as u64;
         c.nxdomain += nxdomain as u64;
         c.last_seen_unix = now_unix;
+        {
+            let minute = now_unix.div_euclid(60);
+            let slot = &mut c.ring[minute.rem_euclid(RING_MINUTES as i64) as usize];
+            if slot.minute != minute {
+                *slot = Bucket {
+                    minute,
+                    ..Default::default()
+                };
+            }
+            slot.all += 1;
+            if let (Some((_, cat)), false) = (service, blocked) {
+                if let Some(i) = Category::ALL.iter().position(|x| *x == cat) {
+                    slot.cat[i] += 1;
+                }
+            }
+        }
         if c.seen.len() < MAX_SEEN_NAMES {
             use std::hash::{Hash, Hasher};
             let mut hs = std::collections::hash_map::DefaultHasher::new();
@@ -282,12 +380,45 @@ mod tests {
     }
 
     #[test]
+    fn activity_covers_only_the_window_and_ignores_blocked_lookups() {
+        let c = Clients::default();
+        let ip: IpAddr = "192.168.1.30".parse().unwrap();
+        let t = 1_000_000 * 60; // a minute boundary
+        for i in 0..4 {
+            c.record(ip, "api.steampowered.com", false, false, t + i);
+        }
+        c.record(ip, "store.steampowered.com", true, false, t + 5); // blocked: not activity
+        c.record(ip, "example.org", false, false, t + 6);
+        let s = &c.snapshot()[&ip];
+        let a = s.activity(t + 30, 5);
+        assert_eq!((a.count(Category::Gaming), a.lookups), (4, 6));
+        assert_eq!(a.dominant(3), Some(Category::Gaming));
+        assert_eq!(a.dominant(5), None, "below the minimum it is not an activity");
+        // Seven minutes later it is out of a 5-minute window, but still inside 10.
+        assert_eq!(s.activity(t + 7 * 60, 5).lookups, 0);
+        assert_eq!(s.activity(t + 7 * 60, 10).lookups, 6);
+    }
+
+    #[test]
+    fn activity_merges_addresses_of_one_device() {
+        let c = Clients::default();
+        let (a, b): (IpAddr, IpAddr) = ("192.168.1.31".parse().unwrap(), "fd00::31".parse().unwrap());
+        let t = 2_000_000 * 60;
+        c.record(a, "www.netflix.com", false, false, t);
+        c.record(b, "www.netflix.com", false, false, t + 1);
+        let snap = c.snapshot();
+        let m = ClientStats::merged(&[&snap[&a], &snap[&b]]);
+        assert_eq!(m.activity(t + 10, 5).count(Category::Streaming), 2);
+    }
+
+    #[test]
     fn detects_most_specific_suffix() {
         assert_eq!(detect("rr3---sn-abc.googlevideo.com").unwrap().0, "YouTube");
         assert_eq!(detect("api.steampowered.com").unwrap().1, Category::Gaming);
         assert_eq!(detect("download.epicgames.com").unwrap().1, Category::Downloads);
         assert_eq!(detect("www.epicgames.com").unwrap().1, Category::Gaming);
         assert!(detect("example.com").is_none());
+        assert_eq!(detect("web.telegram.org").unwrap().0, "Telegram");
         assert!(detect("notnetflix.com").is_none(), "suffix match is label-aligned");
     }
 

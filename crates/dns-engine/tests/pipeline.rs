@@ -292,6 +292,7 @@ async fn blocks_a_category_only_for_the_device_with_a_policy() {
         ClientPolicy {
             blocked: vec![Category::Gaming],
             until_unix: 0,
+            also: vec![],
         },
     );
     r.set_policies(m);
@@ -308,11 +309,25 @@ async fn blocks_a_category_only_for_the_device_with_a_policy() {
         ClientPolicy {
             blocked: vec![Category::Gaming],
             until_unix: 1,
+            also: vec![],
         },
     );
     r.set_policies(m);
     let after = ask_udp(srv.udp_addrs[0], &query("store.steampowered.com.", RecordType::A)).await;
     assert_ne!(a_of(&after), vec![Ipv4Addr::UNSPECIFIED]);
+    // Categories added by an automatic profile have no deadline of their own.
+    let mut m = std::collections::HashMap::new();
+    m.insert(
+        std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
+        ClientPolicy {
+            blocked: vec![],
+            until_unix: 0,
+            also: vec![Category::Gaming],
+        },
+    );
+    r.set_policies(m);
+    let auto = ask_udp(srv.udp_addrs[0], &query("store.steampowered.com.", RecordType::A)).await;
+    assert_eq!(a_of(&auto), vec![Ipv4Addr::UNSPECIFIED]);
 }
 
 #[tokio::test]

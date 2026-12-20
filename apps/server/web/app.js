@@ -499,10 +499,11 @@ const SCREENS = {
             h("td", { class: "r" }, x.queries == null ? "—" : fmt(x.queries)),
             h("td", { class: "r cy" }, x.blocked == null ? "—" : fmt(x.blocked)),
             h("td", {}, x.last_seen_unix ? ago(x.last_seen_unix) : h("span", { class: "small" }, "does not use AEROLITH")),
-            h("td", {}, x.policy ? h("span", { class: "tag warn gap" }, "Blocked: " + x.policy.blocked.join(", ") + (x.policy.schedule ? " (scheduled)" : "")) : null, x.services.slice(0, 3).map((v) => h("span", { class: "tag gap " + (d.now_unix - v.last_seen_unix < 600 ? "cy" : "") }, v.service))),
+            h("td", {}, x.activity && x.activity.profile ? h("span", { class: "tag gap " + (["gaming", "streaming", "video", "social", "downloading"].includes(x.activity.profile) ? "ok" : ""), title: x.activity.basis }, x.activity.label + (x.activity.service ? " · " + x.activity.service : "")) : null, x.policy ? h("span", { class: "tag warn gap" }, "Blocked: " + x.policy.blocked.join(", ") + (x.policy.schedule ? " (scheduled)" : "")) : null, x.services.slice(0, 3).map((v) => h("span", { class: "tag gap " + (d.now_unix - v.last_seen_unix < 600 ? "cy" : "") }, v.service))),
             h("td", { class: "r actions" }, !x.is_router && x.category !== "this server" ? h("button", { class: "quiet small-btn", type: "button", onclick: () => policyDialog(x, () => render(true)) }, x.policy ? "Limits ●" : "Limits") : null, h("button", { class: "quiet small-btn", type: "button", onclick: () => rename(x) }, "Rename")))))))
           : h("p", { class: "empty" }, "No devices seen yet. Devices appear when they talk to this server or send it DNS queries."), msg,
         h("p", { class: "note" }, "Counters reset when the service restarts. Only counts are kept — never a list of visited sites. Devices seen only through IPv6 are listed under their IPv6 address."))),
+      h("div", { class: "section" }, await autoProfilesPanel(d.devices).catch((e) => card("Automatic profiles", null, h("p", { class: "err" }, e.message)))),
     ];
   },
 
@@ -1044,6 +1045,52 @@ const protoTag = (p) => (p === "dot" ? h("span", { class: "tag ok gap" }, "Encry
 function bars(samples, max) {
   return h("div", { class: "bars", role: "img", "aria-label": "Traffic over the last minutes" },
     samples.map((x) => h("div", { class: "bar" }, h("span", { class: "rx", pct: (x.rx_bps / max) * 100, title: `↓ ${rate(x.rx_bps)}` }), h("span", { class: "tx", pct: (x.tx_bps / max) * 100, title: `↑ ${rate(x.tx_bps)}` }))));
+}
+
+async function autoProfilesPanel(devices) {
+  const a = await api("/auto-profiles");
+  const msg = h("p", { class: "note", role: "status" });
+  const CATS = { gaming: "gaming", streaming: "streaming", video: "videos", social: "social and messaging", downloads: "downloads and updates" };
+  const save = async (profiles) => {
+    try { await api("/auto-profiles", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ profiles }) }); render(true); }
+    catch (e) { msg.className = "err"; msg.textContent = e.message; }
+  };
+  const who = (p) => p.devices.length ? p.devices.map((k) => { const x = devices.find((d) => d.key === k || String(d.ip) === k); return x && x.name ? x.name : k; }).join(", ") : "any device";
+  const describe = (p) => `When ${who(p)} is doing ${CATS[p.when] || p.when}: block ${p.block.map((c) => CATS[c] || c).join(", ")} on ${p.target === "same_device" ? "that same device" : "the other devices"}, and for ${p.hold_min} min after the activity is no longer detected.`;
+  const activeRows = a.active.map((r) => h("li", {}, h("b", {}, r.name), " is on: blocking ", r.blocking.map((c) => CATS[c] || c).join(", "), ` on ${r.targets} device${r.targets === 1 ? "" : "s"}. It ends in about ${Math.max(0, Math.round((r.ends_unix - a.now_unix) / 60))} min if the activity does not come back.`));
+  const rows = a.profiles.map((p, i) => h("tr", {},
+    h("td", {}, h("b", {}, p.name), h("div", { class: "small" }, describe(p))),
+    h("td", { class: "r actions" },
+      h("label", { class: "chk" }, h("input", { type: "checkbox", checked: p.enabled || null, onchange: (ev) => { const next = a.profiles.map((q, j) => (j === i ? { ...q, enabled: ev.target.checked } : q)); save(next); } }), "On"),
+      h("button", { class: "quiet small-btn", type: "button", onclick: () => save(a.profiles.filter((_, j) => j !== i)) }, "Remove"))));
+  const tpl = a.templates.map((t) => h("button", { class: "quiet", type: "button", title: t.text, onclick: () => save([...a.profiles.filter((p) => p.name !== t.profile.name), t.profile]) }, t.title));
+  const f = {
+    name: h("input", { type: "text", maxlength: 60, placeholder: "Profile name", "aria-label": "Profile name" }),
+    when: h("select", { "aria-label": "Activity that starts it" }, ...Object.entries(CATS).map(([k, v]) => h("option", { value: k }, v))),
+    dev: h("select", { "aria-label": "Device" }, h("option", { value: "" }, "Any device"), ...devices.filter((x) => !x.is_router && x.category !== "this server").map((x) => h("option", { value: x.key }, `${x.name || "Unnamed device"} (${x.ip})`))),
+    target: h("select", { "aria-label": "Where it applies" }, h("option", { value: "other_devices" }, "the other devices"), h("option", { value: "same_device" }, "that same device")),
+    hold: h("input", { type: "number", min: 1, max: 240, value: 15, "aria-label": "Minutes to keep it" }),
+  };
+  const boxes = Object.entries(CATS).map(([k, v]) => ({ k, el: h("input", { type: "checkbox", value: k }), v }));
+  const add = (ev) => {
+    ev.preventDefault();
+    const p = { name: f.name.value.trim(), enabled: true, when: f.when.value, devices: f.dev.value ? [f.dev.value] : [], block: boxes.filter((b) => b.el.checked).map((b) => b.k), target: f.target.value, hold_min: Number(f.hold.value) || 0 };
+    save([...a.profiles, p]);
+  };
+  return card("Automatic profiles", "Change what is blocked while a device is gaming, streaming or downloading",
+    h("p", { class: "note" }, `Activity is inferred from DNS lookups of known services in the last ${a.window_min} minutes (at least ${a.min_lookups}). It cannot see traffic, apps that keep their answers or use their own secure DNS may look quieter than they are, and blocking only stops new lookups — connections already open continue.`),
+    a.active.length ? h("ul", { class: "plain" }, activeRows) : h("p", { class: "empty" }, "No profile is active right now."),
+    a.profiles.length ? h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {}, rows))) : h("p", { class: "empty" }, "No automatic profiles yet. Add one from a template or build your own."),
+    h("div", { class: "btn-row" }, tpl),
+    h("form", { class: "stack", onsubmit: add },
+      h("h3", {}, "New profile"),
+      h("label", {}, "Name", f.name),
+      h("label", {}, "When", f.dev, " is doing ", f.when),
+      h("fieldset", { class: "optrow" }, h("legend", {}, "Block"), ...boxes.map((b) => h("label", { class: "chk" }, b.el, b.v))),
+      h("label", {}, "On", f.target),
+      h("label", {}, "Keep it on (minutes after the activity is no longer detected)", f.hold),
+      h("div", { class: "btn-row" }, h("button", { type: "submit" }, "Add profile"))),
+    msg);
 }
 
 async function alertsPanel() {
