@@ -63,7 +63,7 @@ const ICONS = {
 
 const NAV = [
   ["Workspace", [["overview", "Overview"], ["dns", "DNS Intelligence"], ["protection", "DNS Protection"], ["querylog", "Query log"], ["localdns", "Local DNS"], ["blocklists", "Blocklist Sources"], ["cache", "Cache Intelligence"]]],
-  ["Network", [["devices", "Devices & profiles"], ["adaptive", "Adaptive network"], ["bandwidth", "Bandwidth"], ["gaming", "Gaming"], ["streaming", "Streaming"], ["downloads", "Downloads"], ["doctor", "Network doctor"], ["diagnostics", "Diagnostics"], ["routing", "Smart routing"]]],
+  ["Network", [["devices", "Devices & profiles"], ["adaptive", "Adaptive network"], ["bandwidth", "Bandwidth"], ["gaming", "Gaming"], ["streaming", "Streaming"], ["downloads", "Downloads"], ["routers", "Routers & switches"], ["doctor", "Network doctor"], ["diagnostics", "Diagnostics"], ["routing", "Smart routing"]]],
   ["System", [["activity", "Activity log"], ["servers", "Server manager"], ["settings", "Settings"], ["updates", "Update center"]]],
 ];
 
@@ -458,6 +458,43 @@ const SCREENS = {
     ];
   },
 
+  async routers() {
+    const d = await api("/routers");
+    const msg = h("p", { class: "note", role: "status" });
+    const J = { "Content-Type": "application/json" };
+    const run = async (fn, ok) => { msg.className = "note"; msg.textContent = "Working…"; try { await fn(); msg.className = "ok-text"; msg.textContent = ok; setTimeout(() => render(true), 800); } catch (e) { msg.className = "err"; msg.textContent = e.message; } };
+    const rate = (v) => (v == null ? "no data" : v >= 1e6 ? (v / 1e6).toFixed(1) + " Mbps" : (v / 1e3).toFixed(0) + " kbps");
+    const f = {
+      name: h("input", { type: "text", maxlength: 60, placeholder: "Name, e.g. Core router", "aria-label": "Name" }),
+      url: h("input", { type: "text", placeholder: "https://192.168.88.1", "aria-label": "Router address", autocomplete: "off" }),
+      user: h("input", { type: "text", placeholder: "aerolith", "aria-label": "Read-only user", autocomplete: "off" }),
+      pass: h("input", { type: "password", "aria-label": "Password", autocomplete: "new-password" }),
+    };
+    const add = (ev) => { ev.preventDefault(); run(() => api("/routers", { method: "PUT", headers: J, body: JSON.stringify({ name: f.name.value, kind: "mikrotik", url: f.url.value, user: f.user.value, password: f.pass.value }) }), "Saved. The first reading takes a few seconds."); };
+    const cards = d.routers.map((r) => {
+      const st = r.status;
+      return card(r.kind === "mikrotik" ? "MikroTik" : r.kind, r.name,
+        h("p", { class: "small" }, r.url + " · " + tr("user") + " " + r.user + (r.last_try_unix ? " · " + tr("last try") + " " + ago(r.last_try_unix) : "")),
+        r.error ? h("p", { class: "err" }, r.error) : null,
+        st ? [
+          h("p", {}, [st.identity, st.board, st.version ? "RouterOS " + st.version : null, st.uptime ? tr("up") + " " + st.uptime : null].filter(Boolean).join(" · ")),
+          h("p", { class: "small" }, [st.cpu_load != null ? "CPU " + st.cpu_load + "%" : null, st.mem_total ? tr("memory") + " " + bytes(st.mem_total - (st.mem_free || 0)) + " / " + bytes(st.mem_total) : null, st.leases.length + " " + tr("DHCP leases"), st.arp_entries + " " + tr("in the ARP table")].filter(Boolean).join(" · ")),
+          h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Interface", "State", "Download", "Upload"].map((t) => h("th", {}, t)))),
+            h("tbody", {}, st.interfaces.map((i) => h("tr", {}, h("td", {}, h("b", {}, i.name), h("div", { class: "small" }, i.kind)), h("td", {}, i.disabled ? "Disabled" : i.running ? "Up" : "Down"), h("td", {}, rate(i.rx_bps)), h("td", {}, rate(i.tx_bps)))))))] : h("p", { class: "empty" }, "No reading yet."),
+        h("div", { class: "btn-row" },
+          h("button", { type: "button", class: "quiet", onclick: () => run(() => post("/routers/" + r.id + "/poll", {}), "Read.") }, "Read now"),
+          h("button", { type: "button", class: "quiet", onclick: () => { if (confirm("Remove this router from AEROLITH? The router itself is not changed.")) run(() => api("/routers/" + r.id, { method: "DELETE" }), "Removed."); } }, "Remove")));
+    });
+    return [
+      head("Routers & switches", "Read the status of your network equipment. It is read-only: AEROLITH never changes the router."),
+      ...cards,
+      card("Add", "Connect a MikroTik router or switch",
+        h("p", { class: "note" }, "RouterOS 7 with the REST API. Create a read-only user on the router (paste these lines in its terminal), then enter its address here. Only private addresses are accepted. The names devices give the router's DHCP server are used in Devices."),
+        h("pre", { class: "code" }, d.setup_mikrotik.join("\n")),
+        h("form", { class: "stack", onsubmit: add }, h("label", {}, "Name", f.name), h("label", {}, "Address", f.url), h("label", {}, "User", f.user), h("label", {}, "Password", f.pass),
+          h("div", { class: "btn-row" }, h("button", { type: "submit" }, "Connect"))),
+        h("p", { class: "note" }, d.note), msg)];
+  },
   async doctor() {
     const [d, r] = await Promise.all([api("/doctor"), api("/report?days=7")]);
     const tone = { ok: "ok", info: "cy", warn: "warn", bad: "bad" };
@@ -709,7 +746,7 @@ const SCREENS = {
         d.devices.length ? h("div", { class: "table-wrap" }, h("table", {},
           h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Address"), h("th", { class: "r" }, "Queries"), h("th", { class: "r" }, "Blocked"), h("th", {}, "Last query"), h("th", {}, "Detected activity"), h("th", {}))),
           h("tbody", {}, d.devices.map((x) => h("tr", {},
-            h("td", {}, h("b", {}, x.name || (x.is_router ? "Router" : "Unnamed device")), h("div", { class: "small" }, [x.name_source === "router" ? "name from router" : x.name_source === "DHCP server" ? "name from DHCP" : x.name_source === "you" ? "named by you" : x.name_source === "brand" ? "name from brand" : "", x.vendor, x.category ? `${x.category} (from ${x.category_basis})` : "", x.randomized_mac ? "private Wi-Fi address" : ""].filter(Boolean).join(" · "))),
+            h("td", {}, h("b", {}, x.name || (x.is_router ? "Router" : "Unnamed device")), h("div", { class: "small" }, [x.name_source === "router" ? "name from router" : x.name_source === "DHCP server" ? "name from DHCP" : x.name_source === "you" ? "named by you" : x.name_source === "brand" ? "name from brand" : x.name_source === "your router" ? "name from your router" : "", x.vendor, x.category ? `${x.category} (from ${x.category_basis})` : "", x.randomized_mac ? "private Wi-Fi address" : ""].filter(Boolean).join(" · "))),
             h("td", { class: "num" }, String(x.ip), x.mac ? h("div", { class: "small" }, x.mac) : null, x.ipv6 && x.ipv6.length ? h("div", { class: "small" }, "IPv6 " + x.ipv6[0] + (x.ipv6.length > 1 ? ` +${x.ipv6.length - 1}` : "")) : null),
             h("td", { class: "r" }, x.queries == null ? "—" : fmt(x.queries)),
             h("td", { class: "r cy" }, x.blocked == null ? "—" : fmt(x.blocked)),

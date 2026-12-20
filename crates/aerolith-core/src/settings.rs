@@ -77,6 +77,8 @@ pub struct Settings {
     pub sync: Option<SyncCfg>,
     /// Minutes between automatic light speed tests (0 = off; default 60).
     pub speed_every_min: Option<u32>,
+    /// Routers and switches AEROLITH reads from (read-only; see [`RouterCfg`]).
+    pub routers: Vec<RouterCfg>,
 }
 
 /// Where alerts go and which events send one.
@@ -242,6 +244,24 @@ pub struct SyncCfg {
     pub token: String,
     pub every_min: u32,
 }
+
+/// A router or switch AEROLITH reads status from. Only read requests are ever sent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RouterCfg {
+    /// Short id used in the API (letters, digits, dashes).
+    pub id: String,
+    pub name: String,
+    /// `mikrotik` (RouterOS 7 REST API).
+    pub kind: String,
+    /// `https://192.168.88.1` (a private address; the certificate is usually self-signed).
+    pub url: String,
+    pub user: String,
+    pub password: String,
+    pub every_min: u32,
+}
+
+pub const ROUTER_KINDS: &[&str] = &["mikrotik"];
 
 /// What is shared between servers. Hardware-specific choices (cache profile, listen addresses,
 /// resolvers), secrets (alert channels, tokens) and local state (known devices, pauses) are not.
@@ -604,6 +624,29 @@ impl Settings {
                 return Err(Error::Config(
                     "sync needs the main server's https address, a token and 1 to 1440 minutes".into(),
                 ));
+            }
+        }
+        if self.routers.len() > 16 {
+            return Err(Error::Config("at most 16 routers or switches".into()));
+        }
+        for (i, r) in self.routers.iter().enumerate() {
+            let id_ok = !r.id.is_empty() && r.id.len() <= 32 && r.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+            if !id_ok
+                || self.routers[..i].iter().any(|o| o.id == r.id)
+                || r.name.trim().is_empty()
+                || r.name.chars().count() > 60
+                || !ROUTER_KINDS.contains(&r.kind.as_str())
+                || !reqwest_free_url_ok(&r.url)
+                || r.user.is_empty()
+                || r.user.len() > 64
+                || r.password.is_empty()
+                || r.password.len() > 200
+                || !(1..=1440).contains(&r.every_min)
+            {
+                return Err(Error::Config(format!(
+                    "router “{}” is not valid (check address, user, password and interval)",
+                    r.id
+                )));
             }
         }
         if self.pauses.len() > 512 || self.filter_off.len() > 256 {

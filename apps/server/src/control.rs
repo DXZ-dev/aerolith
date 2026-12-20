@@ -1518,6 +1518,7 @@ impl Control {
                     (None, Some(d), _, _) => (Some(d), Some("DHCP server")),
                     (None, None, Some((o, how)), _) => (Some(o), Some(how)),
                     (None, None, None, Some(r)) => (Some(r), Some("router")),
+                    _ if routers::lease_name(mac.as_deref(), &ip.to_string()).is_some() => (routers::lease_name(mac.as_deref(), &ip.to_string()), Some("your router")),
                     _ if ip.is_loopback() || own.contains(&ip) => (Some("This server".to_string()), Some("aerolith")),
                     // Last resort: the maker of the network card, shown as it is (nothing invented).
                     _ if ven.is_some() => (ven.map(|v| v.0.to_string()), Some("brand")),
@@ -1843,6 +1844,7 @@ mod local;
 mod metrics;
 mod protect;
 mod qlog;
+mod routers;
 mod scan;
 mod sync;
 
@@ -2065,6 +2067,7 @@ pub fn routes(ctl: Ctl, app: shared_api::AppState) -> Router {
         .merge(family::routes())
         .merge(internet::routes())
         .merge(scan::routes())
+        .merge(routers::routes())
         .merge(sync::routes())
         .merge(doctor::routes())
         .merge(metrics::routes())
@@ -2145,6 +2148,7 @@ pub fn spawn_background(ctl: Ctl) -> Vec<tokio::task::JoinHandle<()>> {
     let sy = sync::spawn(ctl3.clone());
     let it = internet::spawn(ctl3.clone());
     let sc = scan::spawn(ctl3.clone());
+    let rt = routers::spawn(ctl3.clone());
     let gm = games::spawn(ctl3.clone());
     let bk = backup::spawn(ctl3.clone());
     let ql = qlog::spawn(ctl3.clone());
@@ -2161,6 +2165,7 @@ pub fn spawn_background(ctl: Ctl) -> Vec<tokio::task::JoinHandle<()>> {
         sy,
         it,
         sc,
+        rt,
         crate::health::HealthState::spawn(ctl3),
     ]
 }

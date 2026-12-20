@@ -2,6 +2,10 @@
 Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
+### Added
+- Routers and switches: read-only connection to MikroTik RouterOS 7 (REST API) showing model, load, interface rates and DHCP leases; host names from the router's DHCP server are offered as device names. Private https addresses only, passwords never shown. Tested against simulated RouterOS answers (unit tests and an end-to-end run), not yet against a real router.
+- Unnamed devices show the maker of their network card as their name.
+
 
 ## [0.1.6] - 2026-12-20
 ### Added
