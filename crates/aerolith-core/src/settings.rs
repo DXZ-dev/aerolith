@@ -90,6 +90,13 @@ pub struct Alerts {
     pub telegram_token: Option<String>,
     pub telegram_chat: Option<String>,
     pub webhook_url: Option<String>,
+    /// ntfy topic address, e.g. `https://ntfy.sh/my-topic` (or your own ntfy server).
+    pub ntfy_url: Option<String>,
+    /// Home Assistant address (`http://192.168.x.x:8123`) and a long-lived access token; every alert is
+    /// sent as the event `aerolith_alert`, and also as a notification when `ha_service` is set.
+    pub ha_url: Option<String>,
+    pub ha_token: Option<String>,
+    pub ha_service: Option<String>,
     /// dns_down, dns_recovered, list_failed, new_device, anomaly, backup_failed, weekly_report
     pub events: Vec<String>,
 }
@@ -608,6 +615,16 @@ impl Settings {
                 || a.telegram_chat.as_deref().is_some_and(|t| t.len() > 40)
             {
                 return Err(Error::Config("the Telegram token or chat id is not valid".into()));
+            }
+            if a.ha_token
+                .as_deref()
+                .is_some_and(|t| t.len() > 800 || t.contains(char::is_whitespace))
+                || [&a.ntfy_url, &a.ha_url, &a.webhook_url]
+                    .iter()
+                    .any(|u| u.as_deref().is_some_and(|u| u.len() > 500))
+                || a.ha_service.as_deref().is_some_and(|s| s.len() > 80)
+            {
+                return Err(Error::Config("an alert address, token or service name is not valid".into()));
             }
         }
         if self.speed_every_min.is_some_and(|m| m != 0 && !(15..=1440).contains(&m)) {

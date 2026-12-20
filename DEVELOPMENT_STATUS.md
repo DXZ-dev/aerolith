@@ -11,6 +11,13 @@ not exercised end to end; server-to-server sync, local Unbound detection, DoQ, a
 certificate automation, gateway-mode traffic priority per device. No release was cut for 0.1.5 (no CI-built artifacts yet).
 Next task: push, wait for CI green, then tag v0.1.5 only from the CI artifacts.
 
+## 2026-12-20 (0.1.8)
+Added ntfy and Home Assistant alert channels (+ docs/HOME_ASSISTANT.md). Verified: unit tests with fake receivers, run on the test VM
+(event + notify service + ntfy JSON received with the right paths/auth; token never in API output or logs; read token refused on writes;
+admin token pauses a group without a browser Origin). **Not verified:** a real Home Assistant or ntfy server, real Telegram delivery.
+Still open: per-device traffic bytes (needs router accounting on real hardware), publicly trusted certificate for Android/iPhone DoT
+(needs a domain the owner controls), mobile app (owner postponed), UniFi/other router brands, router UI E2E for OpenWrt/SNMP kinds.
+
 ## Current phase
 Phase 4 (Linux Server) in progress. The product is the Linux server with its web UI; there is no Windows edition (owner decision).
 

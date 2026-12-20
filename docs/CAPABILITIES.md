@@ -28,7 +28,7 @@ cache size are detected, and every number it shows is measured.
 - Query log: who asked for what and what happened (memory, disk with retention, or off).
 - Network doctor: findings in plain language with evidence, weekly report, unusual-behaviour and
   new-device alerts, devices that bypass the server.
-- Alerts by Telegram or webhook; Prometheus metrics; database backup and restore.
+- Alerts by Telegram, ntfy, webhook or Home Assistant; Prometheus metrics; database backup and restore.
 
 ## Not done yet
 See `DEVELOPMENT_STATUS.md` for the honest list (for example DoQ, a recursive resolver, traffic priority

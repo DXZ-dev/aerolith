@@ -45,7 +45,7 @@ Read the script first if you prefer: [installers/linux/install.sh](installers/li
 - **Knows your network**: device inventory with names (DHCP, mDNS, NetBIOS), connection-type check (CGNAT, double NAT, IPv6), bufferbloat test, per-connection monitoring.
 - **Games and streaming**: connection quality (delay, jitter, loss) towards 24 popular online games, measured from the server.
 - **Network doctor**: findings with evidence and advice, a 7-day report, and unusual-behaviour detection per device.
-- **Alerts** by Telegram or webhook; Prometheus metrics; query log with privacy choices; local DNS names; daily backups with restore; two-factor login and API tokens.
+- **Alerts** by Telegram, ntfy, webhook or Home Assistant ([guide](docs/HOME_ASSISTANT.md)); Prometheus metrics; query log with privacy choices; local DNS names; daily backups with restore; two-factor login and API tokens.
 - **Modern glass web interface** (Ctrl+K to jump to any screen), strict content security policy, no external assets.
 
 Everything shown is measured on your network; what has not been measured says so. The list of features and their limits is in

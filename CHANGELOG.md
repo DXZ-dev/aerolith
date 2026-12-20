@@ -3,6 +3,14 @@ Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-20
+### Added
+- Alert channels: ntfy (phone push with no account) and Home Assistant (every alert as the event `aerolith_alert`, plus an optional notification service). Webhook bodies now also carry `content` for Discord-style hooks. Tokens are never shown again, never logged, never in error messages. Tested end to end against simulated receivers (unit tests and a run on the test VM), not against a real Home Assistant or ntfy server.
+- docs/HOME_ASSISTANT.md: automation example for the event, and REST sensors and commands that use API tokens (a read token can only look; an admin token can pause a device group).
+
+### Fixed
+- "1 concesiones DHCP" in Spanish.
+
 ## [0.1.7] - 2026-12-20
 ### Fixed
 - Spanish interface: about a third of the translations in 0.1.6 were attached to the wrong English text (an off-by-one in how they were generated), so many labels and notes in Local DNS, Blocklist sources, Settings and Devices showed the wrong sentence. They are realigned and re-checked.

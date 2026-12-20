@@ -65,6 +65,92 @@ pub fn valid_webhook(url: &str) -> bool {
     }
 }
 
+fn plain_client() -> Result<reqwest::Client, String> {
+    // plain http is allowed (private addresses only), so this client is not https-only; no redirects
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// `notify.mobile_app_pixel` or `mobile_app_pixel` -> `mobile_app_pixel`; None when it is not a service name.
+pub fn ha_service_name(raw: &str) -> Option<String> {
+    let n = raw.trim().strip_prefix("notify.").unwrap_or(raw.trim());
+    (!n.is_empty() && n.len() <= 80 && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')).then(|| n.to_string())
+}
+
+/// Sends the event `aerolith_alert` to Home Assistant (automations can listen to it) and, when a notify
+/// service is set, also a notification through it.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_home_assistant(
+    c: &reqwest::Client,
+    base: &str,
+    token: &str,
+    service: Option<&str>,
+    host: &str,
+    kind: &str,
+    title: &str,
+    text: &str,
+) -> Result<(), String> {
+    let base = base.trim_end_matches('/');
+    let check = |r: Result<reqwest::Response, reqwest::Error>| match r {
+        Ok(r) if r.status().is_success() => Ok(()),
+        Ok(r) if r.status() == reqwest::StatusCode::UNAUTHORIZED => Err("Home Assistant did not accept the access token".to_string()),
+        Ok(r) if r.status() == reqwest::StatusCode::NOT_FOUND => {
+            Err("Home Assistant answered 404 (wrong address, or that notify service does not exist)".to_string())
+        }
+        Ok(r) => Err(format!("Home Assistant answered {}", r.status())),
+        Err(e) => Err(scrub(&e.to_string(), token)),
+    };
+    check(
+        c.post(format!("{base}/api/events/aerolith_alert"))
+            .bearer_auth(token)
+            .json(&json!({ "server": host, "kind": kind, "title": title, "text": text, "ts": now_unix() }))
+            .send()
+            .await,
+    )?;
+    if let Some(svc) = service {
+        check(
+            c.post(format!("{base}/api/services/notify/{svc}"))
+                .bearer_auth(token)
+                .json(&json!({ "title": format!("AEROLITH: {title}"), "message": text }))
+                .send()
+                .await,
+        )?;
+    }
+    Ok(())
+}
+
+/// Publishes to an ntfy topic (`https://ntfy.sh/topic` or your own server) using its JSON form, so any
+/// language works in the title and text.
+pub async fn send_ntfy(c: &reqwest::Client, url: &str, kind: &str, title: &str, text: &str) -> Result<(), String> {
+    let u = reqwest::Url::parse(url).map_err(|_| "the ntfy address is not valid".to_string())?;
+    let topic = u
+        .path_segments()
+        .and_then(|mut p| p.next_back().map(str::to_string))
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| "the ntfy address must end with the topic name".to_string())?;
+    let mut base = u.clone();
+    base.set_path("/");
+    base.set_query(None);
+    let priority = match kind {
+        "dns_down" | "backup_failed" => 4,
+        "test" => 2,
+        _ => 3,
+    };
+    match c
+        .post(base)
+        .json(&json!({ "topic": topic, "title": format!("AEROLITH: {title}"), "message": text, "priority": priority }))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => Ok(()),
+        Ok(r) => Err(format!("ntfy answered {}", r.status())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 impl Control {
     pub(super) fn label_for(&self, ip: IpAddr) -> String {
         let s = self.settings.lock();
@@ -141,7 +227,8 @@ impl Control {
                     Ok(c) => match c
                         .post(url)
                         .json(
-                            &json!({ "source": "aerolith", "server": host, "kind": kind, "title": title, "text": text, "ts": now_unix() }),
+                            // "content" is what Discord-style hooks read; "text" is what Slack-style ones read
+                            &json!({ "source": "aerolith", "server": host, "kind": kind, "title": title, "text": text, "content": format!("{title}\n{text}"), "ts": now_unix() }),
                         )
                         .send()
                         .await
@@ -154,6 +241,32 @@ impl Control {
                 };
                 out.push(("webhook", r));
             }
+        }
+        if let Some(url) = a.ntfy_url.as_deref().filter(|u| !u.is_empty()) {
+            let r = if !valid_webhook(url) {
+                Err("the ntfy address is not allowed".to_string())
+            } else {
+                match plain_client() {
+                    Ok(c) => send_ntfy(&c, url, kind, title, text).await,
+                    Err(e) => Err(e),
+                }
+            };
+            out.push(("ntfy", r));
+        }
+        if let (Some(base), Some(token)) = (
+            a.ha_url.as_deref().filter(|u| !u.is_empty()),
+            a.ha_token.as_deref().filter(|t| !t.is_empty()),
+        ) {
+            let r = if !valid_webhook(base) {
+                Err("the Home Assistant address is not allowed".to_string())
+            } else {
+                let svc = a.ha_service.as_deref().and_then(ha_service_name);
+                match plain_client() {
+                    Ok(c) => send_home_assistant(&c, base, token, svc.as_deref(), &host, kind, title, text).await,
+                    Err(e) => Err(e),
+                }
+            };
+            out.push(("home_assistant", r));
         }
         out
     }
@@ -168,6 +281,11 @@ impl Control {
         json!({
             "telegram": { "configured": a.telegram_token.as_deref().is_some_and(|t| !t.is_empty()) && a.telegram_chat.as_deref().is_some_and(|c| !c.is_empty()), "chat": a.telegram_chat },
             "webhook": { "configured": hook_host.is_some(), "host": hook_host },
+            "ntfy": { "configured": a.ntfy_url.as_deref().is_some_and(|u| !u.is_empty()), "url": a.ntfy_url },
+            "home_assistant": {
+                "configured": a.ha_url.as_deref().is_some_and(|u| !u.is_empty()) && a.ha_token.as_deref().is_some_and(|t| !t.is_empty()),
+                "url": a.ha_url, "service": a.ha_service,
+            },
             "events": a.events, "available_events": ALERT_EVENTS,
             "recent": recent(None, 50),
         })
@@ -181,9 +299,37 @@ impl Control {
                 ));
             }
         }
+        for (u, what) in [(&b.ntfy_url, "ntfy"), (&b.ha_url, "Home Assistant")] {
+            if let Some(u) = u.as_deref().filter(|u| !u.is_empty()) {
+                if !valid_webhook(u) {
+                    return Err(bad(format!(
+                        "the {what} address must be https://… (or http:// to an address on your own network)"
+                    )));
+                }
+            }
+        }
+        if let Some(sv) = b.ha_service.as_deref().filter(|s| !s.trim().is_empty()) {
+            if ha_service_name(sv).is_none() {
+                return Err(bad("the Home Assistant notify service looks like notify.mobile_app_your_phone"));
+            }
+        }
         let _op = self.ops.lock().await;
         let mut next = self.settings.lock().clone();
         let mut a = next.alerts.clone().unwrap_or_default();
+        match b.ha_token.as_deref() {
+            Some("") => a.ha_token = None,
+            Some(t) => a.ha_token = Some(t.trim().to_string()),
+            None => {}
+        }
+        if let Some(u) = b.ntfy_url {
+            a.ntfy_url = Some(u.trim().to_string()).filter(|u| !u.is_empty());
+        }
+        if let Some(u) = b.ha_url {
+            a.ha_url = Some(u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty());
+        }
+        if let Some(sv) = b.ha_service {
+            a.ha_service = ha_service_name(&sv);
+        }
         match b.telegram_token.as_deref() {
             Some("") => a.telegram_token = None,
             Some(t) => a.telegram_token = Some(t.trim().to_string()),
@@ -210,8 +356,9 @@ impl Control {
 
     async fn test_alerts(&self) -> serde_json::Value {
         let a = self.settings.lock().alerts.clone().unwrap_or_default();
-        if a.telegram_token.is_none() && a.webhook_url.is_none() {
-            return json!({ "results": [], "error": "set up Telegram or a webhook first" });
+        let ha = a.ha_url.is_some() && a.ha_token.is_some();
+        if a.telegram_token.is_none() && a.webhook_url.is_none() && a.ntfy_url.is_none() && !ha {
+            return json!({ "results": [], "error": "set up a channel first (Telegram, ntfy, Home Assistant or a webhook)" });
         }
         let r = self
             .deliver(&a, "test", "Test alert", "This is a test from your AEROLITH server.")
@@ -275,6 +422,10 @@ struct AlertBody {
     telegram_token: Option<String>,
     telegram_chat: Option<String>,
     webhook_url: Option<String>,
+    ntfy_url: Option<String>,
+    ha_url: Option<String>,
+    ha_token: Option<String>,
+    ha_service: Option<String>,
     events: Vec<String>,
 }
 
@@ -592,6 +743,88 @@ mod tests {
         assert!(!valid_webhook("http://8.8.8.8/hook"));
         assert!(!valid_webhook("ftp://192.168.1.1/x"));
         assert!(!valid_webhook("nonsense"));
+    }
+
+    #[test]
+    fn notify_service_names_are_checked() {
+        assert_eq!(ha_service_name("notify.mobile_app_pixel").as_deref(), Some("mobile_app_pixel"));
+        assert_eq!(ha_service_name(" mobile_app_pixel ").as_deref(), Some("mobile_app_pixel"));
+        assert_eq!(ha_service_name("notify.a/../b"), None);
+        assert_eq!(ha_service_name("Notify.X"), None);
+        assert_eq!(ha_service_name(""), None);
+    }
+
+    async fn fake_hub() -> (
+        String,
+        std::sync::Arc<parking_lot::Mutex<Vec<(String, Option<String>, serde_json::Value)>>>,
+    ) {
+        use axum::http::HeaderMap;
+        let seen = std::sync::Arc::new(parking_lot::Mutex::new(vec![]));
+        let s2 = seen.clone();
+        let app = Router::new().fallback(move |uri: axum::http::Uri, h: HeaderMap, body: axum::body::Bytes| {
+            let s2 = s2.clone();
+            async move {
+                let auth = h.get("authorization").and_then(|v| v.to_str().ok()).map(str::to_string);
+                if uri.path().ends_with("missing") {
+                    return axum::http::StatusCode::NOT_FOUND;
+                }
+                if auth.as_deref() == Some("Bearer wrong") {
+                    return axum::http::StatusCode::UNAUTHORIZED;
+                }
+                s2.lock()
+                    .push((uri.path().to_string(), auth, serde_json::from_slice(&body).unwrap_or_default()));
+                axum::http::StatusCode::OK
+            }
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        (format!("http://{addr}"), seen)
+    }
+
+    #[tokio::test]
+    async fn home_assistant_gets_an_event_and_a_notification() {
+        let (base, seen) = fake_hub().await;
+        let c = plain_client().unwrap();
+        send_home_assistant(
+            &c,
+            &format!("{base}/"),
+            "tok",
+            Some("mobile_app_pixel"),
+            "srv",
+            "dns_down",
+            "DNS is down",
+            "details",
+        )
+        .await
+        .unwrap();
+        let s = seen.lock().clone();
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[0].0, "/api/events/aerolith_alert");
+        assert_eq!(s[0].1.as_deref(), Some("Bearer tok"));
+        assert_eq!(s[0].2["kind"], "dns_down");
+        assert_eq!(s[1].0, "/api/services/notify/mobile_app_pixel");
+        assert_eq!(s[1].2["message"], "details");
+        let e = send_home_assistant(&c, &base, "wrong", None, "srv", "x", "t", "m")
+            .await
+            .unwrap_err();
+        assert!(e.contains("access token"), "{e}");
+        assert!(!e.contains("wrong"));
+    }
+
+    #[tokio::test]
+    async fn ntfy_posts_json_to_the_server_root_with_the_topic() {
+        let (base, seen) = fake_hub().await;
+        let c = plain_client().unwrap();
+        send_ntfy(&c, &format!("{base}/casa-aviso"), "dns_down", "Sin DNS", "ñandú")
+            .await
+            .unwrap();
+        let s = seen.lock().clone();
+        assert_eq!(s[0].0, "/");
+        assert_eq!(s[0].2["topic"], "casa-aviso");
+        assert_eq!(s[0].2["priority"], 4);
+        assert_eq!(s[0].2["message"], "ñandú");
+        assert!(send_ntfy(&c, &format!("{base}/"), "x", "t", "m").await.is_err());
     }
 
     #[test]

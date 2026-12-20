@@ -479,7 +479,7 @@ const SCREENS = {
         r.error ? h("p", { class: "err" }, r.error) : null,
         st ? [
           h("p", {}, [st.identity, st.board, st.version ? "RouterOS " + st.version : null, st.uptime ? tr("up") + " " + st.uptime : null].filter(Boolean).join(" · ")),
-          h("p", { class: "small" }, [st.cpu_load != null ? "CPU " + st.cpu_load + "%" : null, st.mem_total ? tr("memory") + " " + bytes(st.mem_total - (st.mem_free || 0)) + " / " + bytes(st.mem_total) : null, st.leases.length + " " + tr("DHCP leases"), st.arp_entries + " " + tr("in the ARP table")].filter(Boolean).join(" · ")),
+          h("p", { class: "small" }, [st.cpu_load != null ? "CPU " + st.cpu_load + "%" : null, st.mem_total ? tr("memory") + " " + bytes(st.mem_total - (st.mem_free || 0)) + " / " + bytes(st.mem_total) : null, st.leases.length + " " + tr(st.leases.length === 1 ? "DHCP lease" : "DHCP leases"), st.arp_entries + " " + tr("in the ARP table")].filter(Boolean).join(" · ")),
           h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Interface", "State", "Download", "Upload"].map((t) => h("th", {}, t)))),
             h("tbody", {}, st.interfaces.map((i) => h("tr", {}, h("td", {}, h("b", {}, i.name), h("div", { class: "small" }, i.kind)), h("td", {}, i.disabled ? "Disabled" : i.running ? "Up" : "Down"), h("td", {}, rate(i.rx_bps)), h("td", {}, rate(i.tx_bps)))))))] : h("p", { class: "empty" }, "No reading yet."),
         h("div", { class: "btn-row" },
@@ -1421,13 +1421,18 @@ async function alertsPanel() {
   const token = h("input", { type: "password", placeholder: a.telegram.configured ? "(saved; type to replace)" : "Bot token from @BotFather", autocomplete: "off", "aria-label": "Telegram bot token" });
   const chat = h("input", { type: "text", value: a.telegram.chat || "", placeholder: "Chat id", "aria-label": "Telegram chat id" });
   const hook = h("input", { type: "text", placeholder: "https://… (optional)", value: "", "aria-label": "Webhook address" });
+  const ntfy = h("input", { type: "text", value: a.ntfy.url || "", placeholder: "https://ntfy.sh/your-topic (optional)", "aria-label": "ntfy topic address" });
+  const haUrl = h("input", { type: "text", value: a.home_assistant.url || "", placeholder: "http://192.168.1.10:8123 (optional)", "aria-label": "Home Assistant address" });
+  const haTok = h("input", { type: "password", placeholder: a.home_assistant.configured ? "(saved; type to replace)" : "Long-lived access token", autocomplete: "off", "aria-label": "Home Assistant access token" });
+  const haSvc = h("input", { type: "text", value: a.home_assistant.service ? "notify." + a.home_assistant.service : "", placeholder: "notify.mobile_app_your_phone (optional)", "aria-label": "Home Assistant notify service" });
   const boxes = a.available_events.map((e) => { const c = h("input", { type: "checkbox", value: e }); c.checked = a.events.includes(e); return c; });
   const save = async (ev) => {
     ev.preventDefault();
-    const body = { telegram_chat: chat.value, events: boxes.filter((b) => b.checked).map((b) => b.value) };
+    const body = { telegram_chat: chat.value, events: boxes.filter((b) => b.checked).map((b) => b.value), ntfy_url: ntfy.value, ha_url: haUrl.value, ha_service: haSvc.value };
     if (token.value) body.telegram_token = token.value;
+    if (haTok.value) body.ha_token = haTok.value;
     if (hook.value) body.webhook_url = hook.value;
-    try { await api("/alerts", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); msg.className = "ok-text"; msg.textContent = "Saved."; token.value = ""; }
+    try { await api("/alerts", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); msg.className = "ok-text"; msg.textContent = "Saved."; token.value = ""; haTok.value = ""; }
     catch (e) { msg.className = "err"; msg.textContent = e.message; }
   };
   const test = async () => {
@@ -1439,9 +1444,12 @@ async function alertsPanel() {
     h("form", { class: "stack", onsubmit: save },
       h("label", {}, "Telegram bot token", token), h("label", {}, "Telegram chat id", chat),
       h("label", {}, "Webhook " + (a.webhook.host ? `(now: ${a.webhook.host})` : ""), hook),
+      h("label", {}, "ntfy topic (phone push without an account)", ntfy),
+      h("label", {}, "Home Assistant address", haUrl), h("label", {}, "Home Assistant access token", haTok), h("label", {}, "Home Assistant notification service", haSvc),
       h("fieldset", { class: "optrow" }, h("legend", {}, "Tell me when"), ...a.available_events.map((e, i) => h("label", { class: "chk" }, boxes[i], NAMES[e] || e))),
       h("div", { class: "btn-row" }, h("button", { type: "submit" }, "Save"), h("button", { type: "button", class: "quiet", onclick: test }, "Send a test"))),
     msg, h("p", { class: "note" }, "The token is stored on this server and never shown again. Webhooks must use https (plain http only to an address on your own network)."),
+    h("p", { class: "note" }, "Home Assistant: create a long-lived access token in your profile. Every alert is sent as the event aerolith_alert (use it as an automation trigger); if you also give a notification service, it is sent as a notification too. This has been tested against a simulated Home Assistant, not a real one."),
     a.recent.length ? h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {}, a.recent.slice(0, 8).map((x) => h("tr", {}, h("td", {}, new Date(x.ts * 1000).toLocaleString()), h("td", {}, h("b", {}, x.title)), h("td", { class: "small" }, x.text)))))) : null);
 }
 

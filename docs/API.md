@@ -67,7 +67,7 @@ measured are `null`, never invented. Every change made through the API is record
 | GET | `/querylog/export` | `format=csv` (default) or `json`, optional `client`, `q`, `outcome`, `limit` (up to 20000) |
 | GET | `/scan`, `/hardware` | Last network scan with suggestions; machine detection and sizing; POST `/scan/run` |
 | GET/PUT | `/auto-profiles` | Automatic profiles: rules, the ones active now, templates (PUT replaces the list). `/devices` also carries each device's `activity` |
-| GET/PUT | `/alerts` | Alert channels and events (secrets never returned); POST `/alerts/test` |
+| GET/PUT | `/alerts` | Alert channels (Telegram, webhook, `ntfy_url`, Home Assistant `ha_url`/`ha_token`/`ha_service`) and events (secrets never returned); POST `/alerts/test`. See docs/HOME_ASSISTANT.md |
 | GET | `/anomalies` | Unusual device behaviour seen recently |
 | GET | `/doctor`, `/report?days=` | Network doctor findings; usage report |
 | GET | `/metrics` | Prometheus text format (use a read token) |
