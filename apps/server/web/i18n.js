@@ -1025,7 +1025,15 @@ window.AEROLITH_I18N = {
  "OpenWrt": "OpenWrt",
  "Switch or router with SNMP": "Switch o router con SNMP",
  "Type of device": "Tipo de equipo",
- "https://192.168.88.1  (SNMP: snmp://192.168.88.2)": "https://192.168.88.1  (SNMP: snmp://192.168.88.2)"
+ "https://192.168.88.1  (SNMP: snmp://192.168.88.2)": "https://192.168.88.1  (SNMP: snmp://192.168.88.2)",
+ "camera": "cámara",
+ "smart plug or bulb": "enchufe o bombilla inteligente",
+ "smart speaker": "altavoz inteligente",
+ "smart TV": "televisor inteligente",
+ "robot vacuum": "aspiradora robot",
+ "smart-home services it looks up": "servicios de domótica que consulta",
+ "If your router offers a guest or IoT network, put them there so they cannot reach your computers.": "Si tu router ofrece una red de invitados o IoT, ponlos allí para que no lleguen a tus ordenadores.",
+ "Cheap smart devices are rarely updated.": "Los dispositivos inteligentes baratos rara vez se actualizan."
 },
   patterns: [
  [
@@ -1403,6 +1411,14 @@ window.AEROLITH_I18N = {
  [
   "^This machine: (.+), (\\d+) CPUs?, (.+) usable memory\\. AEROLITH sized itself as a (\\w+) machine \\(cache (.+), (.+) recent queries kept\\)\\.$",
   "Esta máquina: $1, $2 CPU, $3 de memoria utilizable. AEROLITH se dimensionó como máquina «$4» (caché $5, $6 consultas recientes guardadas)."
+ ],
+ [
+  "^(\\d+) smart-home devices share your network$",
+  "$1 dispositivos de domótica comparten tu red"
+ ],
+ [
+  "^(\\d+) of them look like cameras\\. Cheap smart devices are rarely updated\\.$",
+  "$1 parecen cámaras. Los dispositivos inteligentes baratos rara vez se actualizan."
  ]
 ],
 };

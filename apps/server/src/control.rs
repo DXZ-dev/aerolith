@@ -1542,7 +1542,7 @@ impl Control {
                 } else if ip.is_loopback() || own.contains(&ip) {
                     Some(("this server", "this machine"))
                 } else {
-                    crate::insight::category(name.as_deref(), ven.map(|v| v.1), &svc_names, mac.as_deref().is_some_and(crate::insight::randomized_mac))
+                    crate::insight::category(name.as_deref(), ven.map(|v| v.1), &svc_names, c.map(|c| c.smart.as_slice()).unwrap_or(&[]), mac.as_deref().is_some_and(crate::insight::randomized_mac))
                 };
                 let mut services: Vec<serde_json::Value> = c
                     .map(|c| {
@@ -1571,6 +1571,7 @@ impl Control {
                     "uses_aerolith": c.is_some(),
                     "activity": auto::describe(c, now),
                     "own_dns": c.map(|c| c.own_dns.clone()).unwrap_or_default(),
+                    "smart_home": c.map(|c| c.smart.iter().map(|(k, b)| format!("{b} {k}")).collect::<Vec<_>>()).unwrap_or_default(),
                     "paused_until": paused_until,
                     "blocklists_off": blocklists_off,
                     "generated_names": c.map(|c| c.dga_like),

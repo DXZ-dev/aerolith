@@ -57,6 +57,8 @@ pub struct Facts {
     pub unnamed: usize,
     pub new_devices: Vec<String>,
     pub own_dns: Vec<String>,
+    pub smart_devices: usize,
+    pub cameras: usize,
     pub router_ip: Option<String>,
     pub router_ms: Option<f64>,
     pub router_open: Vec<u16>,
@@ -136,6 +138,14 @@ pub fn suggest(f: &Facts) -> Vec<Suggestion> {
             "Most devices do not use AEROLITH for DNS",
             format!("{} of {} devices sent DNS queries here.", f.devices_using, f.devices_total),
             "Set this server as the DNS in the router's DHCP settings so every device uses it.",
+        ));
+    }
+    if f.smart_devices >= 3 {
+        out.push(s(
+            "info",
+            format!("{} smart-home devices share your network", f.smart_devices),
+            format!("{} of them look like cameras. Cheap smart devices are rarely updated.", f.cameras),
+            "If your router offers a guest or IoT network, put them there so they cannot reach your computers.",
         ));
     }
     if !f.own_dns.is_empty() {
@@ -332,6 +342,11 @@ impl Control {
             unnamed: list.iter().filter(|x| x["name"].is_null()).count(),
             new_devices,
             own_dns,
+            smart_devices: list
+                .iter()
+                .filter(|x| x["smart_home"].as_array().is_some_and(|a| !a.is_empty()))
+                .count(),
+            cameras: list.iter().filter(|x| x["category"] == "camera").count(),
             router_ip: router_ip.map(|g| g.to_string()),
             router_ms: ms,
             router_open: open.clone(),
@@ -439,6 +454,8 @@ mod tests {
             unnamed: 4,
             new_devices: vec!["Phone (192.168.1.9)".into()],
             own_dns: vec!["TV (Google)".into()],
+            smart_devices: 4,
+            cameras: 2,
             down_mbps: Some(4.0),
             services_bad: 2,
             rules: 3_000_000,

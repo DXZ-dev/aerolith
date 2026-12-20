@@ -154,6 +154,52 @@ pub fn detect(name: &str) -> Option<(&'static str, Category)> {
     }
 }
 
+/// Cloud services that smart-home devices talk to: (domain, kind of device, brand). A device that looks
+/// one up is very probably that kind of device (or runs that brand's app), which is how it gets a type.
+const SMART: &[(&str, &str, &str)] = &[
+    ("hik-connect.com", "camera", "Hikvision"),
+    ("ezvizlife.com", "camera", "EZVIZ"),
+    ("reolink.com", "camera", "Reolink"),
+    ("wyzecam.com", "camera", "Wyze"),
+    ("wyze.com", "camera", "Wyze"),
+    ("arlo.com", "camera", "Arlo"),
+    ("blinkforhome.com", "camera", "Blink"),
+    ("eufylife.com", "camera", "Eufy"),
+    ("easy4ip.com", "camera", "Dahua"),
+    ("imoulife.com", "camera", "Imou"),
+    ("tuyaeu.com", "smart plug or bulb", "Tuya"),
+    ("tuyaus.com", "smart plug or bulb", "Tuya"),
+    ("tuyacn.com", "smart plug or bulb", "Tuya"),
+    ("tplinkcloud.com", "smart plug or bulb", "TP-Link"),
+    ("meross.com", "smart plug or bulb", "Meross"),
+    ("meethue.com", "smart plug or bulb", "Philips Hue"),
+    ("lifx.com", "smart plug or bulb", "LIFX"),
+    ("shelly.cloud", "smart plug or bulb", "Shelly"),
+    ("coolkit.cc", "smart plug or bulb", "Sonoff"),
+    ("ewelink.cc", "smart plug or bulb", "Sonoff"),
+    ("govee.com", "smart plug or bulb", "Govee"),
+    ("sonos.com", "smart speaker", "Sonos"),
+    ("lgtvsdp.com", "smart TV", "LG"),
+    ("lgsmartad.com", "smart TV", "LG"),
+    ("samsungcloudsolution.com", "smart TV", "Samsung"),
+    ("roku.com", "smart TV", "Roku"),
+    ("vizio.com", "smart TV", "Vizio"),
+    ("roborock.com", "robot vacuum", "Roborock"),
+    ("ecovacs.com", "robot vacuum", "Ecovacs"),
+    ("irobot.com", "robot vacuum", "iRobot"),
+];
+
+/// The kind of smart-home device and the brand a name belongs to, if it is one of the cloud services above.
+pub fn detect_smart(name: &str) -> Option<(&'static str, &'static str)> {
+    let mut rest = name;
+    loop {
+        if let Some((_, k, b)) = SMART.iter().find(|(h, _, _)| *h == rest) {
+            return Some((k, b));
+        }
+        rest = rest.split_once('.')?.1;
+    }
+}
+
 /// Public secure-DNS providers (DNS over HTTPS/TLS host names). A device that looks one up is very
 /// probably using that resolver instead of this server, so its lookups may skip the filtering.
 const SECURE_DNS: &[(&str, &str)] = &[
@@ -278,6 +324,8 @@ pub struct ClientStats {
     pub dga_like: u64,
     /// Secure-DNS providers this device looked up.
     pub own_dns: Vec<&'static str>,
+    /// (kind, brand) of smart-home cloud services this device looked up.
+    pub smart: Vec<(&'static str, &'static str)>,
     #[serde(skip)]
     seen: std::collections::HashSet<u64>,
     pub first_seen_unix: i64,
@@ -316,6 +364,11 @@ impl ClientStats {
             for d in &p.own_dns {
                 if !out.own_dns.contains(d) {
                     out.own_dns.push(d);
+                }
+            }
+            for d in &p.smart {
+                if !out.smart.contains(d) {
+                    out.smart.push(*d);
                 }
             }
             out.first_seen_unix = if i == 0 {
@@ -389,6 +442,11 @@ impl Clients {
         if let Some(p) = detect_secure_dns(name) {
             if !c.own_dns.contains(&p) && c.own_dns.len() < 16 {
                 c.own_dns.push(p);
+            }
+        }
+        if let Some(k) = detect_smart(name) {
+            if !c.smart.contains(&k) && c.smart.len() < 8 {
+                c.smart.push(k);
             }
         }
         c.last_seen_unix = now_unix;
@@ -508,6 +566,10 @@ mod tests {
         assert_eq!(detect_secure_dns("mozilla.cloudflare-dns.com"), Some("Cloudflare"));
         assert_eq!(detect_secure_dns("dns.google"), Some("Google"));
         assert_eq!(detect_secure_dns("notdns.google.example"), None);
+        assert_eq!(detect_smart("a1.tuyaeu.com"), Some(("smart plug or bulb", "Tuya")));
+        assert_eq!(detect_smart("api.hik-connect.com"), Some(("camera", "Hikvision")));
+        assert_eq!(detect_smart("notroku.com"), None);
+        assert_eq!(detect_smart("roku.com.evil.net"), None);
         let c = Clients::default();
         let ip: IpAddr = "192.168.1.50".parse().unwrap();
         c.record(ip, "dns.google", false, false, 10);

@@ -378,7 +378,13 @@ pub fn vendor(mac: &str) -> Option<(&'static str, &'static str)> {
 
 /// Best guess of the device type from what it says about itself and what it does. `None` when
 /// nothing is conclusive; the second value says what the guess is based on.
-pub fn category(name: Option<&str>, vendor_cat: Option<&str>, services: &[&str], randomized: bool) -> Option<(&'static str, &'static str)> {
+pub fn category(
+    name: Option<&str>,
+    vendor_cat: Option<&str>,
+    services: &[&str],
+    smart: &[(&'static str, &'static str)],
+    randomized: bool,
+) -> Option<(&'static str, &'static str)> {
     let n = name.unwrap_or("").to_lowercase();
     let has = |k: &[&str]| k.iter().any(|x| n.contains(x));
     if has(&[
@@ -397,6 +403,10 @@ pub fn category(name: Option<&str>, vendor_cat: Option<&str>, services: &[&str],
     }
     if has(&["router", "gateway", "ap-", "unifi", "access-point"]) {
         return Some(("network equipment", "device name"));
+    }
+    // What it asks for is stronger evidence than the maker of its network card.
+    if let Some((kind, _)) = smart.first() {
+        return Some((kind, "smart-home services it looks up"));
     }
     match vendor_cat {
         Some("server") => return Some(("server or single-board computer", "manufacturer")),
@@ -906,9 +916,13 @@ mod tests {
     fn vendor_and_category() {
         assert_eq!(vendor("B8:27:EB:12:34:56"), Some(("Raspberry Pi", "server")));
         assert_eq!(vendor("3c:22:fb:00:00:01"), None, "unlisted blocks are not guessed");
-        assert_eq!(category(Some("Darlins-iPhone"), None, &[], true).unwrap().0, "phone or tablet");
-        assert_eq!(category(None, Some("console"), &[], false).unwrap().0, "game console");
-        assert!(category(None, None, &[], false).is_none());
+        assert_eq!(category(Some("Darlins-iPhone"), None, &[], &[], true).unwrap().0, "phone or tablet");
+        assert_eq!(category(None, Some("console"), &[], &[], false).unwrap().0, "game console");
+        assert_eq!(
+            category(None, Some("server"), &[], &[("camera", "Reolink")], false),
+            Some(("camera", "smart-home services it looks up"))
+        );
+        assert!(category(None, None, &[], &[], false).is_none());
     }
 
     #[test]
