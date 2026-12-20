@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "aerolith-core"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "parking_lot",
  "rusqlite",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "aerolith-server"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "aerolith-core",
  "anyhow",
@@ -341,7 +341,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cache-engine"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "aerolith-core",
  "lru",
@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "dns-engine"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "aerolith-core",
  "cache-engine",
@@ -617,7 +617,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "filter-engine"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "regex",
  "serde",
@@ -1857,7 +1857,7 @@ dependencies = [
 
 [[package]]
 name = "shared-api"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "aerolith-core",
  "argon2",

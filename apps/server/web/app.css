@@ -396,3 +396,17 @@ label.chk { display: flex; flex-direction: row; align-items: center; gap: 10px; 
 a.btn { display: inline-block; text-decoration: none; background: transparent; color: var(--text); border: 1px solid var(--line-2); border-radius: 12px; padding: 10px 16px; font: 600 13.5px/1.2 var(--font); cursor: pointer; }
 a.btn:hover { background: rgba(255, 255, 255, .06); }
 a.btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+
+/* Phone layout: the menu becomes a drawer opened by a button instead of a block above the page. */
+.menu-btn { display: none; }
+@media (max-width: 860px) {
+  .side { position: fixed; top: 0; bottom: 0; left: 0; width: min(84vw, 300px); height: 100vh; z-index: 50; border-bottom: 0; border-right: 1px solid var(--line); transform: translateX(-105%); transition: transform .18s ease-out; }
+  body.menu-open .side { transform: none; }
+  body.menu-open::after { content: ""; position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, .55); }
+  #nav-groups { display: block; }
+  .menu-btn { display: grid; place-items: center; position: fixed; top: 10px; left: 10px; z-index: 60; width: 44px; height: 44px; padding: 0; border-radius: 12px; border: 1px solid var(--line); background: rgba(12, 19, 27, .86); color: var(--text); font-size: 22px; line-height: 1; cursor: pointer; }
+  body.locked .menu-btn { display: none; }
+  main { padding-top: 66px; }
+}
+@media (max-width: 860px) and (prefers-reduced-motion: reduce) { .side { transition: none; } }
+@media (max-width: 860px) { body.menu-open .side { padding-top: 76px; } }

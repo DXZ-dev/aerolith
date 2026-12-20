@@ -1,0 +1,18 @@
+<resources>
+    <color name="ink">#0B1220</color>
+    <color name="panel">#121B2E</color>
+    <color name="accent">#5EEAD4</color>
+    <color name="text">#E6EDF7</color>
+    <color name="muted">#93A3BD</color>
+    <style name="Theme.Aerolith" parent="android:Theme.Material">
+        <item name="android:windowBackground">@color/ink</item>
+        <item name="android:statusBarColor">@color/ink</item>
+        <item name="android:navigationBarColor">@color/ink</item>
+        <item name="android:colorPrimary">@color/panel</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:textColorPrimary">@color/text</item>
+        <item name="android:textColorSecondary">@color/muted</item>
+        <item name="android:textColorHint">@color/muted</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+    </style>
+</resources>

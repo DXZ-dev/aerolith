@@ -1887,7 +1887,7 @@ async function sysBox(ok) {
   const lang = h("select", { class: "langsel", "aria-label": "Language", onchange: (ev) => setLang(ev.target.value) },
     h("option", { value: "en", selected: LANG === "en" ? true : null }, "English"), h("option", { value: "es", selected: LANG === "es" ? true : null }, "Español"));
   box.replaceChildren(h("div", { class: "label" }, "System status"),
-    h("div", {}, h("span", { class: "dot " + (ok ? "ok" : "bad") }), h("strong", {}, ok ? "Service running" : "Service not reachable")), ro, lang, logout);
+    h("div", {}, h("span", { class: "dot " + (ok ? "ok" : "bad") }), h("strong", {}, ok ? "Service running" : "Service not reachable")), ...[ro, lang, logout].filter(Boolean));
 }
 
 async function render(first) {
@@ -1953,3 +1953,14 @@ window.addEventListener("hashchange", () => render(false));
 document.documentElement.lang = LANG;
 translateStatic();
 render(true);
+
+// Phone menu drawer: open with the button, close when a screen is picked, on Escape, or by tapping outside.
+(() => {
+  const btn = document.getElementById("menu-btn");
+  if (!btn) return;
+  const set = (open) => { document.body.classList.toggle("menu-open", open); btn.setAttribute("aria-expanded", String(open)); };
+  btn.addEventListener("click", () => set(!document.body.classList.contains("menu-open")));
+  window.addEventListener("hashchange", () => set(false));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") set(false); });
+  document.addEventListener("click", (e) => { if (document.body.classList.contains("menu-open") && !e.target.closest(".side, .menu-btn")) set(false); });
+})();

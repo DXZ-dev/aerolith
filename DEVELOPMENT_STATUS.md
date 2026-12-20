@@ -16,7 +16,11 @@ Added ntfy and Home Assistant alert channels (+ docs/HOME_ASSISTANT.md). Verifie
 (event + notify service + ntfy JSON received with the right paths/auth; token never in API output or logs; read token refused on writes;
 admin token pauses a group without a browser Origin). **Not verified:** a real Home Assistant or ntfy server, real Telegram delivery.
 Still open: per-device traffic bytes (needs router accounting on real hardware), publicly trusted certificate for Android/iPhone DoT
-(needs a domain the owner controls), mobile app (owner postponed), UniFi/other router brands, router UI E2E for OpenWrt/SNMP kinds.
+(needs a domain the owner controls), UniFi/other router brands, router UI E2E for OpenWrt/SNMP kinds.
+
+## 2026-12-20 (0.1.10)
+Added the Android app (apps/android, docs/ANDROID.md) and a phone layout for the panel; fixed a stray "null" in the side menu.
+Verified on an Android 14 x86_64 emulator against a temporary server on the test VM (real self-signed TLS): certificate fingerprint shown matches `openssl x509 -fingerprint`, trust flow, panel login, menu drawer, notifications for devices waiting for approval, a new device (one device removed from the app's memory to simulate it) and a rejected token; release APK (R8-shrunk, signed) installs and connects. **Not verified:** a physical phone, real OEM battery limits on background checks, "server not answering" on a real Wi-Fi drop, report/backup downloads in the app, Android versions other than 14.
 
 ## 2026-12-20 (0.1.9)
 Added quarantine, 4 alert events, groups in automatic profiles, monthly report, Grafana dashboard, read-only login, encrypted backups.

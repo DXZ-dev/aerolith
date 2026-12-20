@@ -39,6 +39,9 @@ setup assistant: you set the administrator password with a one-time code shown i
 point your router's DHCP DNS (or a single device) at the server. Remove it with `sudo /opt/aerolith/share/uninstall.sh [--purge]`.
 Read the script first if you prefer: [installers/linux/install.sh](installers/linux/install.sh). More options: [docs/INSTALL_LINUX.md](docs/INSTALL_LINUX.md).
 
+## Phone app
+An Android app opens the whole panel on your phone, trusts only the certificate you approve, and can notify you about new devices and a server that stops answering. See [docs/ANDROID.md](docs/ANDROID.md).
+
 ## What it does
 - **Blocks ads, trackers and malware** for the whole network with community blocklists, your own rules (domains, wildcards, regex, exceptions), per-device limits by category and by schedule, and safe search.
 - **Fast, resilient DNS**: cache with prefetch, automatic choice of the fastest resolvers (re-measured every few minutes), failover, encrypted upstreams (DoT/DoH), and DoT/DoH for your own devices.

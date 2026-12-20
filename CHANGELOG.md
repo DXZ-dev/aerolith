@@ -3,6 +3,13 @@ Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-20
+### Added
+- AEROLITH for Android (apps/android, docs/ANDROID.md): opens the full panel on the phone, pins the server certificate you trust, saves downloads, and sends optional notifications (new device, devices waiting for approval, server not answering) from a read-only token.
+- The panel now has a phone layout: the menu is a drawer opened by a button.
+### Fixed
+- The side menu printed the word "null" under "Service running" for administrators (a missing read-only note was rendered as text).
+
 ## [0.1.9] - 2026-12-20
 ### Added
 - Quarantine for new devices (opt-in): a device that appears after AEROLITH has learned the network cannot look up names until you approve it; you can also quarantine any device by hand. Works through DNS only.
