@@ -3,7 +3,7 @@ Supported: Debian 12+, Ubuntu 22.04+ (x86_64, aarch64) with systemd.
 
 ## Install
 ```
-curl -fsSLO https://github.com/DXZ-dev/aerolith/releases/latest/download/install.sh
+curl -fsSLO https://raw.githubusercontent.com/DXZ-dev/aerolith/main/installers/linux/install.sh
 less install.sh            # read it first
 sudo bash install.sh
 ```
