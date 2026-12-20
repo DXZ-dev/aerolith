@@ -1512,12 +1512,15 @@ impl Control {
                 let c = merged.as_ref();
                 let dhcp = leases.iter().find(|(lip, lmac, _)| *lip == ip || mac.as_deref() == Some(lmac.as_str())).map(|(_, _, h)| h.clone());
                 let own_name = sn.get(&ip).and_then(|x| x.0.clone());
+                let ven = mac.as_deref().and_then(crate::insight::vendor);
                 let (name, source) = match (names.get(&key), dhcp, own_name, rn.get(&ip).and_then(|x| x.0.clone())) {
                     (Some(n), _, _, _) => (Some(n.clone()), Some("you")),
                     (None, Some(d), _, _) => (Some(d), Some("DHCP server")),
                     (None, None, Some((o, how)), _) => (Some(o), Some(how)),
                     (None, None, None, Some(r)) => (Some(r), Some("router")),
                     _ if ip.is_loopback() || own.contains(&ip) => (Some("This server".to_string()), Some("aerolith")),
+                    // Last resort: the maker of the network card, shown as it is (nothing invented).
+                    _ if ven.is_some() => (ven.map(|v| v.0.to_string()), Some("brand")),
                     _ => (None, None),
                 };
                 let policy = {
@@ -1532,7 +1535,6 @@ impl Control {
                         st.filter_off.contains(&key) || st.filter_off.contains(&ipk),
                     )
                 };
-                let ven = mac.as_deref().and_then(crate::insight::vendor);
                 let svc_names: Vec<&str> = c.map(|c| c.services.keys().copied().collect()).unwrap_or_default();
                 let cat = if gw.as_ref().is_some_and(|(g, _)| IpAddr::V4(*g) == ip) {
                     Some(("router", "default gateway"))
@@ -1560,7 +1562,7 @@ impl Control {
                     "name": name,
                     "name_source": source,
                     "vendor": ven.map(|v| v.0),
-                    "suggested_name": if name.is_none() { ven.map(|v| format!("{} {}", v.0, cat.map(|c| c.0).unwrap_or("device"))) } else { None },
+                    "suggested_name": serde_json::Value::Null,
                     "category": cat.map(|c| c.0),
                     "category_basis": cat.map(|c| c.1),
                     "is_router": gw.as_ref().is_some_and(|(g, _)| IpAddr::V4(*g) == ip),

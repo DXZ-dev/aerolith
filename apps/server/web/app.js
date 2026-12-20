@@ -709,7 +709,7 @@ const SCREENS = {
         d.devices.length ? h("div", { class: "table-wrap" }, h("table", {},
           h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Address"), h("th", { class: "r" }, "Queries"), h("th", { class: "r" }, "Blocked"), h("th", {}, "Last query"), h("th", {}, "Detected activity"), h("th", {}))),
           h("tbody", {}, d.devices.map((x) => h("tr", {},
-            h("td", {}, h("b", {}, x.name || (x.is_router ? "Router" : "Unnamed device")), h("div", { class: "small" }, [x.name_source === "router" ? "name from router" : x.name_source === "DHCP server" ? "name from DHCP" : x.name_source === "you" ? "named by you" : "", x.vendor, x.category ? `${x.category} (from ${x.category_basis})` : "", x.randomized_mac ? "private Wi-Fi address" : ""].filter(Boolean).join(" · "))),
+            h("td", {}, h("b", {}, x.name || (x.is_router ? "Router" : "Unnamed device")), h("div", { class: "small" }, [x.name_source === "router" ? "name from router" : x.name_source === "DHCP server" ? "name from DHCP" : x.name_source === "you" ? "named by you" : x.name_source === "brand" ? "name from brand" : "", x.vendor, x.category ? `${x.category} (from ${x.category_basis})` : "", x.randomized_mac ? "private Wi-Fi address" : ""].filter(Boolean).join(" · "))),
             h("td", { class: "num" }, String(x.ip), x.mac ? h("div", { class: "small" }, x.mac) : null, x.ipv6 && x.ipv6.length ? h("div", { class: "small" }, "IPv6 " + x.ipv6[0] + (x.ipv6.length > 1 ? ` +${x.ipv6.length - 1}` : "")) : null),
             h("td", { class: "r" }, x.queries == null ? "—" : fmt(x.queries)),
             h("td", { class: "r cy" }, x.blocked == null ? "—" : fmt(x.blocked)),

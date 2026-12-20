@@ -989,7 +989,8 @@ window.AEROLITH_I18N = {
  "Yes": "Sí",
  "No": "No",
  "Search screens": "Buscar pantallas",
- "Skip to content": "Saltar al contenido"
+ "Skip to content": "Saltar al contenido",
+ "name from brand": "nombre según la marca"
 },
   patterns: [
  [
