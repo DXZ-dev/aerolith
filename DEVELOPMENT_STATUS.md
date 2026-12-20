@@ -18,6 +18,13 @@ admin token pauses a group without a browser Origin). **Not verified:** a real H
 Still open: per-device traffic bytes (needs router accounting on real hardware), publicly trusted certificate for Android/iPhone DoT
 (needs a domain the owner controls), mobile app (owner postponed), UniFi/other router brands, router UI E2E for OpenWrt/SNMP kinds.
 
+## 2026-12-20 (0.1.9)
+Added quarantine, 4 alert events, groups in automatic profiles, monthly report, Grafana dashboard, read-only login, encrypted backups.
+Verified on the test VM (temp instance): quarantined client gets 0.0.0.0 and is released on approval; unknown group refused in a profile;
+read-only login gets 200 on status pages and 403 on writes, query log, tokens, alerts, routers; encrypted backup round trip with the CLI
+(wrong passphrase refused, group restored, no passphrase in the log). Unit tests: encryption (tamper/truncate/wrong key), read-only rules,
+report escaping, slow-speed rule, group expansion. **Not verified:** a real new device being quarantined, Grafana import, real incidents for the new alerts.
+
 ## Current phase
 Phase 4 (Linux Server) in progress. The product is the Linux server with its web UI; there is no Windows edition (owner decision).
 

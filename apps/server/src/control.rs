@@ -1846,6 +1846,7 @@ mod local;
 mod metrics;
 mod protect;
 mod qlog;
+mod quarantine;
 mod routers;
 mod scan;
 mod sync;
@@ -2071,6 +2072,7 @@ pub fn routes(ctl: Ctl, app: shared_api::AppState) -> Router {
         .merge(scan::routes())
         .merge(routers::routes())
         .merge(groups::routes())
+        .merge(quarantine::routes())
         .merge(sync::routes())
         .merge(doctor::routes())
         .merge(metrics::routes())

@@ -197,6 +197,11 @@ pub(super) fn spawn(ctl: Ctl) -> tokio::task::JoinHandle<()> {
     })
 }
 
+#[derive(serde::Deserialize)]
+struct ExportBody {
+    passphrase: String,
+}
+
 pub(super) fn routes() -> Router<Ctl> {
     Router::new()
         .route(
@@ -218,6 +223,44 @@ pub(super) fn routes() -> Router<Ctl> {
                 c.journal("backup", "delete_backup", "deleted in the web interface", Some(&name), None);
                 Ok::<_, ApiError>(Json(json!({ "ok": true })))
             }),
+        )
+        .route(
+            "/api/v1/backups/{name}/export",
+            post(
+                |State(c): State<Ctl>, UrlPath(name): UrlPath<String>, Json(b): Json<ExportBody>| async move {
+                    valid_name(&name).ok_or_else(|| bad("not a backup name"))?;
+                    let d = dir(&c.data_dir).join(&name);
+                    let db = std::fs::read(d.join("aerolith.db"))
+                        .map_err(|_| ApiError(axum::http::StatusCode::NOT_FOUND, "no such backup".into()))?;
+                    let mut files = vec![("aerolith.db", db)];
+                    if let Ok(s) = std::fs::read(d.join("settings.toml")) {
+                        files.push(("settings.toml", s));
+                    }
+                    let pass = b.passphrase;
+                    let blob = tokio::task::spawn_blocking(move || crate::backup_crypt::encrypt(&pass, &files))
+                        .await
+                        .map_err(internal)?
+                        .map_err(bad)?;
+                    c.journal(
+                        "backup",
+                        "export_backup",
+                        "an encrypted copy was downloaded (the passphrase is not recorded)",
+                        Some(&name),
+                        None,
+                    );
+                    let mut r = axum::response::Response::new(axum::body::Body::from(blob));
+                    let h = r.headers_mut();
+                    h.insert(
+                        axum::http::header::CONTENT_TYPE,
+                        axum::http::HeaderValue::from_static("application/octet-stream"),
+                    );
+                    if let Ok(v) = axum::http::HeaderValue::from_str(&format!("attachment; filename=\"aerolith-{name}.enc\"")) {
+                        h.insert(axum::http::header::CONTENT_DISPOSITION, v);
+                    }
+                    h.insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+                    Ok::<_, ApiError>(r)
+                },
+            ),
         )
         .route(
             "/api/v1/backups/{name}/restore",

@@ -189,7 +189,7 @@ pub(super) fn to_csv(rows: &[serde_json::Value]) -> String {
 }
 
 /// Unix seconds as `YYYY-MM-DDTHH:MM:SSZ` (days-from-civil, no date library needed).
-fn chrono_like(t: i64) -> Option<String> {
+pub(super) fn chrono_like(t: i64) -> Option<String> {
     let days = t.div_euclid(86400);
     let secs = t.rem_euclid(86400);
     let z = days + 719_468;

@@ -49,6 +49,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/auth/2fa/begin", post(account::totp_begin))
         .route("/api/v1/auth/2fa/enable", post(account::totp_enable))
         .route("/api/v1/auth/2fa/disable", post(account::totp_disable))
+        .route(
+            "/api/v1/auth/viewer",
+            get(account::viewer_status).post(account::viewer_set).delete(account::viewer_clear),
+        )
         .route("/api/v1/tokens", get(account::tokens_list).post(account::token_create))
         .route("/api/v1/tokens/{id}", axum::routing::delete(account::token_delete))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), auth::guard))
@@ -260,6 +264,121 @@ mod tests {
             .set_admin_hash(&auth::hash_password("another long secret").unwrap(), i64::MAX)
             .unwrap();
         assert_eq!(send(&app, authed("/api/v1/dns/stats", "GET")).await.0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn the_read_only_login_can_look_but_not_touch() {
+        let (app, storage) = app_with(true);
+        storage
+            .set_admin_hash(&auth::hash_password("correct horse battery").unwrap(), 0)
+            .unwrap();
+        let (_, _, v) = send(&app, login_req("correct horse battery")).await;
+        let admin = v["token"].as_str().unwrap().to_string();
+        let with = |tok: &str, uri: &str, method: &str, body: serde_json::Value| {
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("authorization", format!("Bearer {tok}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        // before it exists the password does nothing
+        assert_eq!(send(&app, login_req("a viewer password")).await.0, StatusCode::UNAUTHORIZED);
+        // the administrator creates it; it must differ from the administrator's
+        let r = send(
+            &app,
+            with(
+                &admin,
+                "/api/v1/auth/viewer",
+                "POST",
+                json!({ "password": "correct horse battery" }),
+            ),
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            send(&app, with(&admin, "/api/v1/auth/viewer", "POST", json!({ "password": "short" })))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        let r = send(
+            &app,
+            with(&admin, "/api/v1/auth/viewer", "POST", json!({ "password": "a viewer password" })),
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::OK);
+
+        let (st, _, v) = send(&app, login_req("a viewer password")).await;
+        assert_eq!(st, StatusCode::OK);
+        let viewer = v["token"].as_str().unwrap().to_string();
+        let (_, _, status) = send(
+            &app,
+            Request::builder()
+                .uri("/api/v1/auth/status")
+                .header("authorization", format!("Bearer {viewer}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status["role"], "viewer");
+        // it can look...
+        assert_eq!(
+            send(&app, with(&viewer, "/api/v1/dns/stats", "GET", json!({}))).await.0,
+            StatusCode::OK
+        );
+        // ...but not change anything, not make tokens, and not read credentials or the other pages it is kept out of
+        for (m, u) in [
+            ("POST", "/api/v1/cache/clear"),
+            ("POST", "/api/v1/auth/viewer"),
+            ("DELETE", "/api/v1/auth/viewer"),
+            ("GET", "/api/v1/tokens"),
+            ("POST", "/api/v1/tokens"),
+            ("GET", "/api/v1/auth/2fa"),
+        ] {
+            let (st, _, v) = send(&app, with(&viewer, u, m, json!({ "password": "another viewer pass" }))).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "{m} {u}");
+            assert_eq!(v["read_only"], true);
+        }
+        // the administrator still works, and the status says so
+        assert_eq!(
+            send(&app, with(&admin, "/api/v1/cache/clear", "POST", json!({}))).await.0,
+            StatusCode::OK
+        );
+        // changing the read-only password signs the viewer out; removing it does too
+        storage
+            .set_viewer_hash(&auth::hash_password("changed viewer pass").unwrap(), i64::MAX)
+            .unwrap();
+        assert_eq!(
+            send(&app, with(&viewer, "/api/v1/dns/stats", "GET", json!({}))).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        let (_, _, v) = send(&app, login_req("changed viewer pass")).await;
+        let viewer2 = v["token"].as_str().unwrap().to_string();
+        // (i64::MAX in the future: a session made "now" is older, so the new login is refused as well)
+        assert_eq!(
+            send(&app, with(&viewer2, "/api/v1/dns/stats", "GET", json!({}))).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        storage
+            .set_viewer_hash(&auth::hash_password("changed viewer pass").unwrap(), 0)
+            .unwrap();
+        let (_, _, v) = send(&app, login_req("changed viewer pass")).await;
+        let viewer3 = v["token"].as_str().unwrap().to_string();
+        assert_eq!(
+            send(&app, with(&viewer3, "/api/v1/dns/stats", "GET", json!({}))).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(&app, with(&admin, "/api/v1/auth/viewer", "DELETE", json!({}))).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(&app, with(&viewer3, "/api/v1/dns/stats", "GET", json!({}))).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(send(&app, login_req("changed viewer pass")).await.0, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

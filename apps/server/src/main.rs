@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod backup_crypt;
 mod bloat;
 mod control;
 mod doh;
@@ -45,6 +46,56 @@ enum Command {
     /// Set or change the administrator password (reads it from the terminal or from stdin).
     /// Run as the service user: sudo -u aerolith aerolithd --config /etc/aerolith/aerolith.toml set-admin-password
     SetAdminPassword,
+    /// Put an encrypted backup file (made with "Download encrypted copy") back. Stop nothing: it is applied
+    /// the next time the service starts. Run as the service user.
+    RestoreBackup {
+        /// The `.enc` file.
+        file: PathBuf,
+    },
+}
+
+fn restore_encrypted(base: &Config, file: &std::path::Path) -> Result<()> {
+    let blob = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+    let pass = if std::io::stdin().is_terminal() {
+        rpassword::prompt_password("Backup passphrase: ")?
+    } else {
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        line.trim_end_matches(['\r', '\n']).to_string()
+    };
+    let files = backup_crypt::decrypt(&pass, &blob).map_err(|e| anyhow::anyhow!(e))?;
+    // it must be a real database before anything is staged
+    let dir = &base.storage.data_dir;
+    std::fs::create_dir_all(dir)?;
+    let check = dir.join("restore-check.db");
+    let db = files
+        .iter()
+        .find(|(n, _)| n == "aerolith.db")
+        .map(|f| &f.1)
+        .context("no database in the backup")?;
+    std::fs::write(&check, db)?;
+    let ok = Storage::open(&check)
+        .ok()
+        .and_then(|s| {
+            s.with(|c| c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)))
+                .ok()
+        })
+        .is_some_and(|r| r == "ok");
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(dir.join(format!("restore-check.db{ext}")));
+    }
+    if !ok {
+        bail!("the database inside this backup is damaged; nothing was changed");
+    }
+    let staged = dir.join("restore");
+    let _ = std::fs::remove_dir_all(&staged);
+    std::fs::create_dir_all(&staged)?;
+    for (name, data) in files {
+        std::fs::write(staged.join(&name), data)?;
+    }
+    println!("Backup checked and staged. Restart the service to apply it: sudo systemctl restart aerolith");
+    println!("What it replaces is kept in {}", dir.join("backups").display());
+    Ok(())
 }
 
 fn read_password() -> Result<String> {
@@ -138,6 +189,9 @@ async fn main() -> Result<()> {
     }
     if let Some(Command::SetAdminPassword) = args.command {
         return set_admin_password(&base);
+    }
+    if let Some(Command::RestoreBackup { file }) = &args.command {
+        return restore_encrypted(&base, file);
     }
     logging::init(&base.logging);
     tracing::info!(version = aerolith_core::VERSION, "starting aerolithd");

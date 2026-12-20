@@ -129,10 +129,25 @@ fn groups(ctl: &Control) -> Vec<Group> {
         .collect()
 }
 
+/// Replaces every `group:NAME` entry by the members of that group (an unknown group adds nothing).
+pub(super) fn expand_groups(devices: &[String], groups: &std::collections::BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut out = vec![];
+    for d in devices {
+        match d.strip_prefix("group:") {
+            Some(g) => out.extend(groups.get(g).into_iter().flatten().cloned()),
+            None => out.push(d.clone()),
+        }
+    }
+    out
+}
+
 impl Control {
     /// Looks at every device, starts or ends profiles, and refreshes the resolver when something changed.
     pub(super) fn evaluate_auto(&self) {
-        let profiles: Vec<AutoProfile> = self.settings.lock().auto_profiles.clone();
+        let (profiles, group_members) = {
+            let s = self.settings.lock();
+            (s.auto_profiles.clone(), s.groups.clone())
+        };
         let now = now_unix();
         let gs = if profiles.iter().any(|p| p.enabled) {
             groups(self)
@@ -159,13 +174,14 @@ impl Control {
         for p in profiles.iter().filter(|p| p.enabled) {
             let Some(when) = Category::parse(&p.when) else { continue };
             let blocks: Vec<Category> = p.block.iter().filter_map(|c| Category::parse(c)).collect();
+            let wanted = expand_groups(&p.devices, &group_members);
             let triggers: Vec<&Group> = gs
                 .iter()
                 .filter(|g| {
                     let a = g.stats.activity(now, WINDOW_MIN);
                     a.dominant(MIN_LOOKUPS) == Some(when)
                         && (p.devices.is_empty()
-                            || p.devices
+                            || wanted
                                 .iter()
                                 .any(|d| d.eq_ignore_ascii_case(&g.key) || g.ips.iter().any(|ip| ip.to_string() == d.trim())))
                 })
@@ -273,7 +289,27 @@ impl Control {
         let mut seen = HashSet::new();
         for mut p in profiles {
             p.name = p.name.trim().to_string();
-            p.devices = p.devices.iter().map(|d| d.trim().to_lowercase()).collect();
+            // group names keep their capitals; device keys do not
+            p.devices = p
+                .devices
+                .iter()
+                .map(|d| {
+                    if d.trim().starts_with("group:") {
+                        d.trim().to_string()
+                    } else {
+                        d.trim().to_lowercase()
+                    }
+                })
+                .collect();
+            let known = self.settings.lock().groups.clone();
+            if let Some(g) = p
+                .devices
+                .iter()
+                .filter_map(|d| d.strip_prefix("group:"))
+                .find(|g| !known.contains_key(*g))
+            {
+                return Err(bad(format!("there is no group called “{g}”")));
+            }
             p.block.sort();
             p.block.dedup();
             p.validate().map_err(bad)?;
@@ -453,5 +489,13 @@ mod tests {
         got.sort_by_key(|c| c.as_str());
         assert_eq!(got, vec![Category::Downloads, Category::Video]);
         active().lock().clear();
+    }
+
+    #[test]
+    fn group_entries_expand_to_their_members() {
+        let mut g = std::collections::BTreeMap::new();
+        g.insert("Kids".to_string(), vec!["aa:bb:cc:dd:ee:01".to_string(), "10.0.0.7".to_string()]);
+        let out = expand_groups(&["group:Kids".into(), "11:22:33:44:55:66".into(), "group:Nobody".into()], &g);
+        assert_eq!(out, vec!["aa:bb:cc:dd:ee:01", "10.0.0.7", "11:22:33:44:55:66"]);
     }
 }

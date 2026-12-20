@@ -69,6 +69,10 @@ pub struct Settings {
     pub pauses: std::collections::BTreeMap<String, i64>,
     /// Devices (MAC or IP) that skip the blocklists.
     pub filter_off: Vec<String>,
+    /// New devices cannot look up names until approved (see `control::quarantine`).
+    pub quarantine: bool,
+    /// MAC addresses waiting for approval while `quarantine` is on.
+    pub quarantined: Vec<String>,
     /// Answer Firefox's secure-DNS check with "does not exist" so it keeps using this server (default: on).
     pub secure_dns_check: Option<bool>,
     /// Week (days since 1970 ÷ 7) of the last weekly report sent, so it goes out once.
@@ -146,16 +150,17 @@ impl AutoProfile {
         if self.devices.len() > 64
             || self.devices.iter().any(|d| {
                 let d = d.trim();
-                d.parse::<std::net::IpAddr>().is_err() && !(d.len() == 17 && d.split(':').count() == 6)
+                let group = d.strip_prefix("group:").is_some_and(|g| !g.is_empty() && g.len() <= 40);
+                !group && d.parse::<std::net::IpAddr>().is_err() && !(d.len() == 17 && d.split(':').count() == 6)
             })
         {
-            return Err("devices must be MAC or IP addresses (at most 64)".into());
+            return Err("devices must be MAC or IP addresses, or group:NAME (at most 64)".into());
         }
         Ok(())
     }
 }
 
-pub const ALERT_EVENTS: [&str; 7] = [
+pub const ALERT_EVENTS: [&str; 11] = [
     "dns_down",
     "dns_recovered",
     "list_failed",
@@ -163,6 +168,10 @@ pub const ALERT_EVENTS: [&str; 7] = [
     "anomaly",
     "backup_failed",
     "weekly_report",
+    "speed_low",
+    "service_down",
+    "router_down",
+    "smart_device_new",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -694,6 +703,9 @@ impl Settings {
             if !valid_device_key(k) && k != "*" {
                 return Err(Error::Config(format!("“{k}” is not a device (MAC or IP address)")));
             }
+        }
+        if self.quarantined.len() > 256 || self.quarantined.iter().any(|k| !valid_device_key(k)) {
+            return Err(Error::Config("the quarantine list is not valid".into()));
         }
         if self.filter_off.iter().any(|k| k == "*") {
             return Err(Error::Config(

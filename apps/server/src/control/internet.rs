@@ -96,6 +96,17 @@ fn st() -> &'static St {
     S.get_or_init(St::default)
 }
 
+/// `Some((now, usual))` when `now` is under half of the median of at least four earlier results.
+fn slow_against(history: &VecDeque<SpeedResult>, now: f64) -> Option<(f64, f64)> {
+    let mut v: Vec<f64> = history.iter().filter_map(|r| r.down_mbps).collect();
+    if v.len() < 4 {
+        return None;
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    let median = v[v.len() / 2];
+    (median > 1.0 && now < median * 0.5).then_some((now, median))
+}
+
 /// Classifies one measurement against the service's own usual response time.
 /// `avg` is `None` when nothing answered. Returns the state name.
 pub fn classify(avg: Option<f64>, lost: usize, sent: usize, baseline: Option<f64>, samples: u32) -> &'static str {
@@ -161,6 +172,7 @@ impl Control {
                 let (ctl, id, host) = (self.clone(), *id, *host);
                 set.spawn(async move { (id, probe(&ctl, host).await) });
             }
+            let mut went_down: Vec<&'static str> = vec![];
             while let Some(Ok((id, (tag, dns, avg, lost)))) = set.join_next().await {
                 let now = now_unix();
                 let mut m = st().services.lock();
@@ -192,7 +204,22 @@ impl Control {
                         s.samples += 1;
                     }
                 }
+                // Only a service that was answering a moment ago counts as "went down", and only
+                // when it is down by its own readings (not blocked by you).
+                if state == "down" && matches!(s.state, "ok" | "slow") {
+                    went_down.push(id);
+                }
                 s.state = state;
+            }
+            for id in went_down {
+                let name = SERVICES.iter().find(|x| x.0 == id).map_or(id, |x| x.1);
+                self.alert(
+                    "service_down",
+                    id,
+                    format!("{name} is not answering"),
+                    format!("{name} answered normally a moment ago and now does not. If other sites work, the problem is on their side."),
+                )
+                .await;
             }
         }
         st().services_running.store(false, Ordering::SeqCst);
@@ -261,11 +288,24 @@ impl Control {
         if let Err(e) = res {
             r.error = Some(e);
         }
-        let mut h = st().speed.lock();
-        if h.len() >= 48 {
-            h.pop_front();
+        let low = {
+            let mut h = st().speed.lock();
+            let low = r.down_mbps.and_then(|d| slow_against(&h, d));
+            if h.len() >= 48 {
+                h.pop_front();
+            }
+            h.push_back(r.clone());
+            low
+        };
+        if let (Some((d, usual)), true) = (low, r.error.is_none()) {
+            self.alert(
+                "speed_low",
+                "speed",
+                "Your internet is slower than usual".to_string(),
+                format!("The last light test measured {d:.0} Mbit/s down; it usually measures about {usual:.0}. If it stays low, restart the modem or call your provider."),
+            )
+            .await;
         }
-        h.push_back(r.clone());
         r
     }
 
@@ -394,6 +434,28 @@ pub(super) fn spawn(ctl: Ctl) -> tokio::task::JoinHandle<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_test_needs_history_and_a_clear_drop() {
+        let mk = |d: f64| SpeedResult {
+            ts: 0,
+            down_mbps: Some(d),
+            up_mbps: None,
+            first_byte_ms: None,
+            error: None,
+        };
+        let mut h: VecDeque<SpeedResult> = VecDeque::new();
+        assert!(slow_against(&h, 1.0).is_none(), "no history, no verdict");
+        for d in [90.0, 100.0, 95.0] {
+            h.push_back(mk(d));
+        }
+        assert!(slow_against(&h, 5.0).is_none(), "three results are not enough");
+        h.push_back(mk(105.0));
+        assert!(slow_against(&h, 80.0).is_none(), "normal variation");
+        let (n, usual) = slow_against(&h, 30.0).expect("a clear drop");
+        assert_eq!(n, 30.0);
+        assert!(usual > 90.0);
+    }
 
     #[test]
     fn classifies_against_the_services_own_usual_time() {

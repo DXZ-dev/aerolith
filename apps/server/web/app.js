@@ -515,6 +515,9 @@ const SCREENS = {
         card("Last 7 days", "Report", kv([["Lookups", fmt(r.queries)], ["Blocked", `${fmt(r.blocked)} (${pct(r.blocked_share)})`], ["Answered from cache", pct(r.cache_share)], ["Resolver failures", fmt(r.failures)], ["Busiest hour", r.busiest_hour ? `${when(r.busiest_hour.hour_unix)} (${fmt(r.busiest_hour.queries)})` : "—"]]), h("p", { class: "note" }, r.data_note)),
         card("Devices", "Most active since the service started", r.devices_since_start.length ? h("table", {}, h("tbody", {}, r.devices_since_start.map((x) => h("tr", {}, h("td", {}, x.name), h("td", { class: "r" }, fmt(x.queries)), h("td", { class: "r" }, fmt(x.blocked) + " blocked"))))) : h("p", { class: "empty" }, "No device has asked yet."))),
       h("div", { class: "section" }, card("Unusual behaviour", "Devices acting differently from their own normal", d.anomalies.length ? h("table", {}, h("tbody", {}, d.anomalies.map((a) => h("tr", {}, h("td", {}, when(a.ts)), h("td", {}, h("b", {}, a.device)), h("td", {}, a.what), h("td", { class: "small" }, a.detail))))) : h("p", { class: "empty" }, "Nothing unusual seen."), h("p", { class: "note" }, "This compares each device with its own recent habits. Unusual is not the same as harmful: updates and backups also cause bursts."))),
+      h("div", { class: "section" }, card("Monthly report", "A page you can keep, print or save as PDF",
+        h("p", { class: "note" }, "The last 30 days: lookups, blocked, devices, things to look at and alerts. It is made on this server and nothing is sent anywhere."),
+        h("div", { class: "btn-row" }, h("a", { class: "btn", href: "/api/v1/report/export?days=30", download: "aerolith-report.html" }, "Download report")))),
       h("div", { class: "section" }, await alertsPanel().catch((e) => card("Alerts", null, h("p", { class: "err" }, e.message)))),
     ];
   },
@@ -674,6 +677,7 @@ const SCREENS = {
       h("div", { class: "section" }, await accountPanel().catch((e) => card("Account and security", null, h("p", { class: "err" }, e.message)))),
       h("div", { class: "section" }, await encryptedPanel().catch((e) => card("Encrypted DNS for your devices", null, h("p", { class: "err" }, e.message)))),
       h("div", { class: "section" }, card("Backup", "Export and import your settings", backupPanel())),
+      h("div", { class: "section" }, await dbBackupsPanel().catch((e) => card("Backups of the database", null, h("p", { class: "err" }, e.message)))),
       h("p", { class: "note" }, `Settings made here are stored in ${st.settings_file} on top of the configuration file. Delete that file and restart the service to go back to the file's values.`),
     ];
   },
@@ -758,6 +762,7 @@ const SCREENS = {
             h("td", { class: "r actions" }, !x.is_router && x.category !== "this server" ? (x.paused_until ? h("button", { class: "quiet small-btn", type: "button", onclick: () => doResume(x.key) }, "Resume") : pauseSel(x.key, x.name || String(x.ip))) : null, !x.is_router && x.category !== "this server" ? h("button", { class: "quiet small-btn", type: "button", onclick: () => policyDialog(x, () => render(true)) }, x.policy ? "Limits ●" : "Limits") : null, h("button", { class: "quiet small-btn", type: "button", onclick: () => rename(x) }, "Rename")))))))
           : h("p", { class: "empty" }, "No devices seen yet. Devices appear when they talk to this server or send it DNS queries."), msg,
         h("p", { class: "note" }, "Counters reset when the service restarts. Only counts are kept — never a list of visited sites. Devices seen only through IPv6 are listed under their IPv6 address."))),
+      h("div", { class: "section" }, await quarantinePanel(d.devices).catch((e) => card("Quarantine for new devices", null, h("p", { class: "err" }, e.message)))),
       h("div", { class: "section" }, await groupsPanel(d.devices).catch((e) => card("Device groups", null, h("p", { class: "err" }, e.message)))),
       h("div", { class: "section" }, await autoProfilesPanel(d.devices).catch((e) => card("Automatic profiles", null, h("p", { class: "err" }, e.message)))),
     ];
@@ -1340,6 +1345,23 @@ async function syncPanel() {
     h("p", { class: "note" }, "Shared: " + s.shares + ". Never shared: " + s.never_shared + ". Create the token on the main server (Settings → Account and security → API tokens, read-only). While following, local changes to shared settings are replaced at the next sync."), msg);
 }
 
+async function quarantinePanel(devices) {
+  const q = await api("/quarantine");
+  const msg = h("p", { class: "note", role: "status" });
+  const run = async (fn, ok) => { try { await fn(); msg.className = "ok-text"; msg.textContent = ok; setTimeout(() => render(true), 900); } catch (e) { msg.className = "err"; msg.textContent = e.message; } };
+  const nameOf = (x) => x.name || (devices.find((d) => d.mac === x.mac || String(d.ip) === x.mac) || {}).name || x.maker || "Unnamed device";
+  const rows = q.devices.map((x) => h("tr", {}, h("td", {}, h("b", {}, nameOf(x)), h("div", { class: "small" }, [x.mac, x.ip, x.maker].filter(Boolean).join(" · "))),
+    h("td", { class: "r actions" }, h("button", { class: "quiet small-btn", type: "button", onclick: () => run(() => post("/quarantine/" + encodeURIComponent(x.mac) + "/approve", {}), "Device approved.") }, "Approve"))));
+  const pick = h("select", { "aria-label": "Device to put in quarantine" }, h("option", { value: "" }, "Choose a device…"),
+    ...devices.filter((d) => !d.is_router && d.category !== "this server" && !q.devices.some((x) => x.mac === d.mac)).map((d) => h("option", { value: d.mac || String(d.ip) }, `${d.name || "Unnamed device"} (${d.ip})`)));
+  pick.onchange = () => { if (pick.value) run(() => post("/quarantine/" + encodeURIComponent(pick.value) + "/add", {}), "Device placed in quarantine."); };
+  return card("Quarantine for new devices", "A new device cannot look up names until you approve it",
+    h("label", { class: "chk" }, h("input", { type: "checkbox", checked: q.enabled || null, onchange: (ev) => run(() => api("/quarantine/enabled", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: ev.target.checked }) }), ev.target.checked ? "New devices will wait for your approval." : "New devices will no longer wait.") }), "Hold new devices until I approve them"),
+    q.devices.length ? h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {}, rows))) : h("p", { class: "empty" }, "No devices are waiting for approval."),
+    h("div", { class: "btn-row" }, pick, q.devices.length > 1 ? h("button", { class: "quiet", type: "button", onclick: () => run(() => post("/quarantine/approve-all", {}), "All devices approved.") }, "Approve all") : null),
+    h("p", { class: "note" }, q.note), msg);
+}
+
 async function groupsPanel(devices) {
   const g = await api("/groups");
   const msg = h("p", { class: "note", role: "status" });
@@ -1370,13 +1392,14 @@ async function groupsPanel(devices) {
 
 async function autoProfilesPanel(devices) {
   const a = await api("/auto-profiles");
+  const grp = await api("/groups").catch(() => ({ groups: [] }));
   const msg = h("p", { class: "note", role: "status" });
   const CATS = { gaming: "gaming", streaming: "streaming", video: "videos", social: "social and messaging", downloads: "downloads and updates" };
   const save = async (profiles) => {
     try { await api("/auto-profiles", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ profiles }) }); render(true); }
     catch (e) { msg.className = "err"; msg.textContent = e.message; }
   };
-  const who = (p) => p.devices.length ? p.devices.map((k) => { const x = devices.find((d) => d.key === k || String(d.ip) === k); return x && x.name ? x.name : k; }).join(", ") : "any device";
+  const who = (p) => p.devices.length ? p.devices.map((k) => { if (k.startsWith("group:")) return tr("Group") + " " + k.slice(6); const x = devices.find((d) => d.key === k || String(d.ip) === k); return x && x.name ? x.name : k; }).join(", ") : "any device";
   const describe = (p) => `When ${who(p)} is doing ${CATS[p.when] || p.when}: block ${p.block.map((c) => CATS[c] || c).join(", ")} on ${p.target === "same_device" ? "that same device" : "the other devices"}, and for ${p.hold_min} min after the activity is no longer detected.`;
   const activeRows = a.active.map((r) => h("li", {}, h("b", {}, r.name), " is on: blocking ", r.blocking.map((c) => CATS[c] || c).join(", "), ` on ${r.targets} device${r.targets === 1 ? "" : "s"}. It ends in about ${Math.max(0, Math.round((r.ends_unix - a.now_unix) / 60))} min if the activity does not come back.`));
   const rows = a.profiles.map((p, i) => h("tr", {},
@@ -1388,7 +1411,7 @@ async function autoProfilesPanel(devices) {
   const f = {
     name: h("input", { type: "text", maxlength: 60, placeholder: "Profile name", "aria-label": "Profile name" }),
     when: h("select", { "aria-label": "Activity that starts it" }, ...Object.entries(CATS).map(([k, v]) => h("option", { value: k }, v))),
-    dev: h("select", { "aria-label": "Device" }, h("option", { value: "" }, "Any device"), ...devices.filter((x) => !x.is_router && x.category !== "this server").map((x) => h("option", { value: x.key }, `${x.name || "Unnamed device"} (${x.ip})`))),
+    dev: h("select", { "aria-label": "Device" }, h("option", { value: "" }, "Any device"), ...grp.groups.map((g) => h("option", { value: "group:" + g.name }, tr("Group") + ": " + g.name)), ...devices.filter((x) => !x.is_router && x.category !== "this server").map((x) => h("option", { value: x.key }, `${x.name || "Unnamed device"} (${x.ip})`))),
     target: h("select", { "aria-label": "Where it applies" }, h("option", { value: "other_devices" }, "the other devices"), h("option", { value: "same_device" }, "that same device")),
     hold: h("input", { type: "number", min: 1, max: 240, value: 15, "aria-label": "Minutes to keep it" }),
   };
@@ -1416,7 +1439,7 @@ async function autoProfilesPanel(devices) {
 
 async function alertsPanel() {
   const a = await api("/alerts");
-  const NAMES = { dns_down: "DNS stops working", weekly_report: "Every Monday morning: a summary of the week", dns_recovered: "DNS works again", list_failed: "A blocklist fails to update", new_device: "A new device joins", anomaly: "A device acts unusually", backup_failed: "The daily backup fails" };
+  const NAMES = { dns_down: "DNS stops working", weekly_report: "Every Monday morning: a summary of the week", dns_recovered: "DNS works again", list_failed: "A blocklist fails to update", new_device: "A new device joins", anomaly: "A device acts unusually", backup_failed: "The daily backup fails", speed_low: "The internet is much slower than usual", service_down: "A popular service stops answering", router_down: "A router or switch stops answering", smart_device_new: "A new smart-home device appears" };
   const msg = h("p", { class: "note", role: "status" });
   const token = h("input", { type: "password", placeholder: a.telegram.configured ? "(saved; type to replace)" : "Bot token from @BotFather", autocomplete: "off", "aria-label": "Telegram bot token" });
   const chat = h("input", { type: "text", value: a.telegram.chat || "", placeholder: "Chat id", "aria-label": "Telegram chat id" });
@@ -1469,7 +1492,7 @@ async function protectPanel() {
 }
 
 async function accountPanel() {
-  const [tf, tk] = await Promise.all([api("/auth/2fa"), api("/tokens")]);
+  const [tf, tk, vw] = await Promise.all([api("/auth/2fa"), api("/tokens"), api("/auth/viewer").catch(() => ({ set: false }))]);
   const msg = h("p", { class: "note", role: "status" });
   const say = (t, bad) => { msg.className = bad ? "err" : "ok-text"; msg.textContent = t; };
   // password
@@ -1500,6 +1523,16 @@ async function accountPanel() {
     }
   };
   drawTf(tf.enabled);
+  // read-only login
+  const vwBox = h("div", {});
+  const drawVw = (isSet) => {
+    const pw = h("input", { type: "password", autocomplete: "new-password", placeholder: "Password for the read-only login (10 or more characters)", "aria-label": "Password for the read-only login" });
+    rc(vwBox,
+      h("p", { class: "small" }, isSet ? "A read-only login exists. Whoever uses it can look at the status pages but cannot change anything, see the query log, tokens, alerts, backups or router details." : "No read-only login yet."),
+      h("form", { class: "inline", onsubmit: async (ev) => { ev.preventDefault(); try { await post("/auth/viewer", { password: pw.value }); pw.value = ""; say("Read-only login saved. Anyone signed in with the old one is signed out."); drawVw(true); } catch (e) { say(e.message, true); } } }, pw, h("button", { type: "submit" }, isSet ? "Change its password" : "Create read-only login")),
+      isSet ? h("button", { class: "quiet small-btn", type: "button", onclick: async () => { try { await api("/auth/viewer", { method: "DELETE" }); say("Read-only login removed."); drawVw(false); } catch (e) { say(e.message, true); } } }, "Remove it") : null);
+  };
+  drawVw(vw.set);
   // tokens
   const tokBox = h("div", {});
   const drawTok = (list, fresh) => {
@@ -1516,7 +1549,34 @@ async function accountPanel() {
   return card("Account and security", "Your password, two-step login and access for other programs",
     h("h3", {}, "Password"), pwForm,
     h("h3", {}, "Two-step login"), tfBox,
+    h("h3", {}, "Read-only login"), vwBox,
     h("h3", {}, "API tokens"), h("p", { class: "small" }, "For scripts, Home Assistant or monitoring. Send it as “Authorization: Bearer …”. Read-only tokens can only look."), tokBox, msg);
+}
+
+async function dbBackupsPanel() {
+  const b = await api("/backups");
+  const msg = h("p", { class: "note", role: "status" });
+  const run = async (fn, ok) => { try { await fn(); msg.className = "ok-text"; msg.textContent = ok; setTimeout(() => render(true), 900); } catch (e) { msg.className = "err"; msg.textContent = e.message; } };
+  const pass = h("input", { type: "password", autocomplete: "new-password", placeholder: "Passphrase for the encrypted copy (10 or more characters)", "aria-label": "Passphrase for the encrypted copy" });
+  const download = async (name) => {
+    try {
+      const r = await fetch("/api/v1/backups/" + encodeURIComponent(name) + "/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ passphrase: pass.value }), credentials: "same-origin" });
+      if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || "The copy could not be made."); }
+      const a = h("a", { href: URL.createObjectURL(await r.blob()), download: `aerolith-${name}.enc` });
+      document.body.appendChild(a); a.click(); a.remove();
+      msg.className = "ok-text"; msg.textContent = "Encrypted copy downloaded. Keep the passphrase: without it the file cannot be opened.";
+    } catch (e) { msg.className = "err"; msg.textContent = e.message; }
+  };
+  const rows = b.backups.map((x) => h("tr", {}, h("td", {}, h("b", {}, x.name), h("div", { class: "small" }, `${x.kind === "auto" ? tr("automatic") : tr("by hand")} · ${new Date(x.ts * 1000).toLocaleString()} · ${bytes(x.bytes)}`)),
+    h("td", { class: "r actions" },
+      h("button", { class: "quiet small-btn", type: "button", onclick: () => download(x.name) }, "Download encrypted copy"),
+      h("button", { class: "quiet small-btn", type: "button", onclick: () => { if (confirm("Restore this backup? The service restarts and what is there now is kept as another backup.")) run(() => post("/backups/" + encodeURIComponent(x.name) + "/restore", {}), "Restoring: the service is restarting…"); } }, "Restore"),
+      h("button", { class: "quiet small-btn", type: "button", onclick: () => { if (confirm("Delete this backup?")) run(() => api("/backups/" + encodeURIComponent(x.name), { method: "DELETE" }), "Backup deleted."); } }, "Delete"))));
+  return card("Backups of the database", "Made every day and kept on this server; make one by hand or keep a copy elsewhere",
+    b.backups.length ? h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {}, rows))) : h("p", { class: "empty" }, "No backups yet."),
+    h("div", { class: "btn-row" }, h("button", { type: "button", onclick: () => run(() => post("/backups", {}), "Backup made.") }, "Make a backup now")),
+    h("label", {}, "Encrypted copy for another place", pass),
+    h("p", { class: "note" }, "A copy made here is not protected if someone takes this server. To keep one elsewhere, type a passphrase and press “Download encrypted copy”: the file is encrypted with it (ChaCha20-Poly1305) before it leaves the server. To put it back, copy the file to the server and run: sudo -u aerolith aerolithd --config /etc/aerolith/aerolith.toml restore-backup FILE.enc, then restart the service. The file also holds your alert tokens and router passwords, which is why it is encrypted."), msg);
 }
 
 function backupPanel() {
@@ -1823,10 +1883,11 @@ async function sysBox(ok) {
   const st = await api("/auth/status").catch(() => null);
   const logout = st && st.required && st.authenticated
     ? h("button", { class: "quiet", type: "button", onclick: async () => { await post("/auth/logout").catch(() => {}); render(false); } }, "Log out") : null;
+  const ro = st && st.role === "viewer" ? h("p", { class: "note" }, "Read-only login: you can look but not change anything.") : null;
   const lang = h("select", { class: "langsel", "aria-label": "Language", onchange: (ev) => setLang(ev.target.value) },
     h("option", { value: "en", selected: LANG === "en" ? true : null }, "English"), h("option", { value: "es", selected: LANG === "es" ? true : null }, "Español"));
   box.replaceChildren(h("div", { class: "label" }, "System status"),
-    h("div", {}, h("span", { class: "dot " + (ok ? "ok" : "bad") }), h("strong", {}, ok ? "Service running" : "Service not reachable")), lang, logout);
+    h("div", {}, h("span", { class: "dot " + (ok ? "ok" : "bad") }), h("strong", {}, ok ? "Service running" : "Service not reachable")), ro, lang, logout);
 }
 
 async function render(first) {

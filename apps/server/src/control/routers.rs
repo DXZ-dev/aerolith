@@ -62,6 +62,8 @@ struct Entry {
     snap: Option<Snap>,
     error: Option<String>,
     last_try: i64,
+    /// Consecutive failed reads (an alert goes out at three).
+    fails: u32,
     counters: HashMap<String, (i64, u64, u64)>,
 }
 
@@ -352,25 +354,50 @@ impl Control {
             .ok_or("no such router")?;
         store().lock().entries.entry(id.to_string()).or_default().last_try = now_unix();
         let res = read_device(&cfg).await;
-        let mut st = store().lock();
-        match res {
-            Ok(raw) => {
-                let e = st.entries.entry(id.to_string()).or_default();
-                let snap = build_any(&raw, now_unix(), &mut e.counters);
-                e.snap = Some(snap.clone());
-                e.error = None;
-                // Names for the Devices screen: the host name each device told the router's DHCP server.
-                for l in snap.leases.iter().filter(|l| l.host.is_some()) {
-                    let n = l.host.clone().unwrap_or_default();
-                    st.names.insert(l.mac.clone(), n.clone());
-                    st.names.entry(l.ip.clone()).or_insert(n);
+        // The lock is held only inside this block (no await while it is held).
+        let outcome: Result<(), (String, bool)> = {
+            let mut st = store().lock();
+            match res {
+                Ok(raw) => {
+                    let e = st.entries.entry(id.to_string()).or_default();
+                    e.fails = 0;
+                    let snap = build_any(&raw, now_unix(), &mut e.counters);
+                    e.snap = Some(snap.clone());
+                    e.error = None;
+                    // Names for the Devices screen: the host name each device told the router's DHCP server.
+                    for l in snap.leases.iter().filter(|l| l.host.is_some()) {
+                        let n = l.host.clone().unwrap_or_default();
+                        st.names.insert(l.mac.clone(), n.clone());
+                        st.names.entry(l.ip.clone()).or_insert(n);
+                    }
+                    Ok(())
                 }
-                Ok(())
+                Err(msg) => {
+                    // The password must never end up in a message.
+                    let msg = if cfg.password.is_empty() {
+                        msg
+                    } else {
+                        msg.replace(&cfg.password, "***")
+                    };
+                    let e = st.entries.entry(id.to_string()).or_default();
+                    e.error = Some(msg.clone());
+                    e.fails += 1;
+                    Err((msg, e.fails == 3))
+                }
             }
-            Err(msg) => {
-                // The password must never end up in a message.
-                let msg = msg.replace(&cfg.password, "***");
-                st.entries.entry(id.to_string()).or_default().error = Some(msg.clone());
+        };
+        match outcome {
+            Ok(()) => Ok(()),
+            Err((msg, third)) => {
+                if third {
+                    self.alert(
+                        "router_down",
+                        &cfg.id,
+                        format!("{} is not answering", cfg.name),
+                        format!("The last three reads failed: {msg}"),
+                    )
+                    .await;
+                }
                 Err(msg)
             }
         }

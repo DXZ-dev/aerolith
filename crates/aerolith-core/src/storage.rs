@@ -67,6 +67,12 @@ const MIGRATIONS: &[&str] = &[
         secret TEXT NOT NULL,
         enabled INTEGER NOT NULL DEFAULT 0
      );",
+    // 7: an optional second login that can only look (family members, a colleague)
+    "CREATE TABLE viewer_credentials (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        password_hash TEXT NOT NULL,
+        updated_unix INTEGER NOT NULL
+     );",
 ];
 
 #[derive(Clone)]
@@ -260,6 +266,35 @@ impl Storage {
     }
 }
 
+/// The read-only login.
+impl Storage {
+    pub fn set_viewer_hash(&self, phc: &str, now_unix: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO viewer_credentials (id, password_hash, updated_unix) VALUES (1, ?1, ?2)
+                 ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash, updated_unix = excluded.updated_unix",
+                (phc, now_unix),
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn viewer_hash(&self) -> Result<Option<(String, i64)>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT password_hash, updated_unix FROM viewer_credentials WHERE id = 1")?;
+            let mut rows = st.query([])?;
+            Ok(match rows.next()? {
+                Some(r) => Some((r.get(0)?, r.get(1)?)),
+                None => None,
+            })
+        })
+    }
+
+    pub fn clear_viewer(&self) -> Result<()> {
+        self.with(|c| c.execute("DELETE FROM viewer_credentials", []).map(|_| ()))
+    }
+}
+
 /// Administrator sessions (token hashes only).
 impl Storage {
     pub fn session_put(&self, token_hash: &str, created_unix: i64, expires_unix: i64) -> Result<()> {
@@ -310,6 +345,16 @@ mod tests {
         s.set_admin_hash("$argon2id$x", 10).unwrap();
         s.set_admin_hash("$argon2id$y", 20).unwrap();
         assert_eq!(s.admin_hash().unwrap(), Some(("$argon2id$y".to_string(), 20)));
+    }
+
+    #[test]
+    fn viewer_hash_roundtrip() {
+        let s = Storage::open_in_memory().unwrap();
+        assert!(s.viewer_hash().unwrap().is_none());
+        s.set_viewer_hash("$argon2id$v", 5).unwrap();
+        assert_eq!(s.viewer_hash().unwrap(), Some(("$argon2id$v".to_string(), 5)));
+        s.clear_viewer().unwrap();
+        assert!(s.viewer_hash().unwrap().is_none());
     }
 
     #[test]

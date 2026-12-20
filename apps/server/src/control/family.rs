@@ -104,6 +104,11 @@ impl Control {
                 per_ip.insert(ip, *u);
             }
         }
+        // quarantined devices stay blocked until approved (far in the future = no expiry)
+        let quarantined = self.settings.lock().quarantined.clone();
+        for ip in ips_for(quarantined.iter()) {
+            per_ip.insert(ip, i64::MAX / 2);
+        }
         self.resolver.set_paused(per_ip, all_until);
         self.resolver.set_filter_off(ips_for(off.iter()));
     }

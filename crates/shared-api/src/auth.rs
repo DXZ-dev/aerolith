@@ -70,6 +70,25 @@ pub(crate) fn verify_password(password: &str, phc: &str) -> bool {
 struct Session {
     created_unix: i64,
     expires_unix: i64,
+    /// A read-only login. These sessions live in memory only: a restart signs them out.
+    viewer: bool,
+}
+
+/// What a read-only login may not even look at: credentials and other people's browsing history.
+const VIEWER_DENIED: &[&str] = &[
+    "/api/v1/tokens",
+    "/api/v1/export",
+    "/api/v1/import",
+    "/api/v1/auth/",
+    "/api/v1/backups",
+    "/api/v1/sync",
+    "/api/v1/querylog",
+    "/api/v1/routers",
+    "/api/v1/alerts",
+];
+
+fn viewer_may(method: &Method, path: &str) -> bool {
+    matches!(*method, Method::GET | Method::HEAD) && !VIEWER_DENIED.iter().any(|p| path.starts_with(p))
 }
 
 /// Sessions are keyed by a SHA-256 of the token so neither memory dumps of the map nor the
@@ -122,6 +141,7 @@ impl Auth {
                         Session {
                             created_unix,
                             expires_unix,
+                            viewer: false,
                         },
                     );
                 }
@@ -145,15 +165,16 @@ impl Auth {
         self.required
     }
 
-    fn new_session(&self) -> String {
+    fn new_session(&self, viewer: bool) -> String {
         let token: String = rand::random::<[u8; 32]>().iter().map(|b| format!("{b:02x}")).collect();
         let now = now_unix();
         let sess = Session {
             created_unix: now,
             expires_unix: now + self.ttl.as_secs() as i64,
+            viewer,
         };
         let h = token_hash(&token);
-        if let Some(st) = &self.storage {
+        if let (Some(st), false) = (&self.storage, viewer) {
             if let Err(e) = st.session_put(&h, sess.created_unix, sess.expires_unix) {
                 tracing::warn!(error = %e, "could not save session");
             }
@@ -166,23 +187,26 @@ impl Auth {
 
     /// Valid when it exists, has not expired and was issued after the last password change.
     /// Use extends it (sliding expiry), so an active administrator is never asked to log in again.
-    fn valid(&self, token: &str, password_updated: i64) -> bool {
+    /// `Some(false)` for an administrator session, `Some(true)` for a read-only one. A read-only session also
+    /// ends when its password is changed or removed (`viewer_updated` is `None` then).
+    fn role(&self, token: &str, password_updated: i64, viewer_updated: Option<i64>) -> Option<bool> {
         let h = token_hash(token);
         let now = now_unix();
         let ttl = self.ttl.as_secs() as i64;
         let mut s = self.sessions.lock();
-        let Some(v) = s.get_mut(&h) else { return false };
-        if v.expires_unix <= now || v.created_unix < password_updated {
-            return false;
+        let v = s.get_mut(&h)?;
+        let floor = if v.viewer { viewer_updated? } else { password_updated };
+        if v.expires_unix <= now || v.created_unix < floor {
+            return None;
         }
         // Write at most when a tenth of the lifetime has passed, not on every request.
         if v.expires_unix - now < ttl - ttl / 10 {
             v.expires_unix = now + ttl;
-            if let Some(st) = &self.storage {
+            if let (Some(st), false) = (&self.storage, v.viewer) {
                 let _ = st.session_put(&h, v.created_unix, v.expires_unix);
             }
         }
-        true
+        Some(v.viewer)
     }
 
     fn end_session(&self, token: &str) {
@@ -329,20 +353,34 @@ pub async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Respo
             _ => err(StatusCode::UNAUTHORIZED, "unknown API token", json!({ "login_required": true })),
         };
     }
-    match token_from(req.headers()) {
-        Some(t) if s.auth.valid(&t, updated) => next.run(req).await,
-        _ => err(StatusCode::UNAUTHORIZED, "login required", json!({ "login_required": true })),
+    let viewer_updated = s.storage.viewer_hash().ok().flatten().map(|(_, u)| u);
+    match token_from(req.headers()).and_then(|t| s.auth.role(&t, updated, viewer_updated)) {
+        Some(false) => next.run(req).await,
+        Some(true) => {
+            if viewer_may(req.method(), req.uri().path()) {
+                next.run(req).await
+            } else {
+                err(
+                    StatusCode::FORBIDDEN,
+                    "this login can only look; it cannot change anything or open that page",
+                    json!({ "read_only": true }),
+                )
+            }
+        }
+        None => err(StatusCode::UNAUTHORIZED, "login required", json!({ "login_required": true })),
     }
 }
 
 pub async fn status(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let cred = s.storage.admin_hash().ok().flatten();
-    let authenticated = match (&cred, token_from(&headers)) {
-        (Some((_, upd)), Some(t)) => s.auth.valid(&t, *upd),
-        _ => false,
+    let viewer_updated = s.storage.viewer_hash().ok().flatten().map(|(_, u)| u);
+    let role = match (&cred, token_from(&headers)) {
+        (Some((_, upd)), Some(t)) => s.auth.role(&t, *upd, viewer_updated),
+        _ => None,
     };
+    let authenticated = role.is_some();
     let setup_open = cred.is_none() && s.auth.setup_open();
-    Json(json!({ "required": s.auth.required(), "password_set": cred.is_some(), "authenticated": authenticated, "setup_open": setup_open }))
+    Json(json!({ "required": s.auth.required(), "password_set": cred.is_some(), "authenticated": authenticated, "setup_open": setup_open, "role": role.map(|v| if v { "viewer" } else { "admin" }) }))
         .into_response()
 }
 
@@ -379,12 +417,23 @@ pub async fn login(State(s): State<AppState>, req: Request) -> Response {
             json!({ "setup_required": true }),
         );
     };
-    let ok = tokio::task::spawn_blocking(move || verify_password(&body.password, &phc))
+    let typed = body.password.clone();
+    let ok = tokio::task::spawn_blocking(move || verify_password(&typed, &phc))
         .await
         .unwrap_or(false);
     if !ok {
+        // The password may be the read-only one.
+        if let Ok(Some((vphc, _))) = s.storage.viewer_hash() {
+            let pw = body.password.clone();
+            if tokio::task::spawn_blocking(move || verify_password(&pw, &vphc))
+                .await
+                .unwrap_or(false)
+            {
+                return session_response(&s, ip, true);
+            }
+        }
         s.auth.record_failure(ip);
-        tracing::warn!(%ip, "failed administrator login");
+        tracing::warn!(%ip, "failed login");
         return err(StatusCode::UNAUTHORIZED, "wrong password", json!({}));
     }
     if let Ok(Some((secret, true))) = s.storage.totp_get() {
@@ -404,7 +453,25 @@ pub async fn login(State(s): State<AppState>, req: Request) -> Response {
             }
         }
     }
-    session_response(&s, ip)
+    session_response(&s, ip, false)
+}
+
+#[cfg(test)]
+mod viewer_tests {
+    use super::*;
+
+    #[test]
+    fn a_read_only_login_cannot_write_or_open_private_pages() {
+        assert!(viewer_may(&Method::GET, "/api/v1/dns/stats"));
+        assert!(viewer_may(&Method::GET, "/api/v1/devices"));
+        assert!(!viewer_may(&Method::POST, "/api/v1/pause"));
+        assert!(!viewer_may(&Method::PUT, "/api/v1/groups"));
+        assert!(!viewer_may(&Method::GET, "/api/v1/tokens"));
+        assert!(!viewer_may(&Method::GET, "/api/v1/export"));
+        assert!(!viewer_may(&Method::GET, "/api/v1/querylog/export"));
+        assert!(!viewer_may(&Method::GET, "/api/v1/alerts"));
+        assert!(!viewer_may(&Method::GET, "/api/v1/auth/2fa"));
+    }
 }
 
 pub async fn logout(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -501,12 +568,12 @@ pub async fn setup(State(s): State<AppState>, req: Request) -> Response {
         }
     }
     tracing::info!(%ip, "administrator password created through first-run setup");
-    session_response(&s, ip)
+    session_response(&s, ip, false)
 }
 
-pub(crate) fn session_response(s: &AppState, ip: IpAddr) -> Response {
-    let token = s.auth.new_session();
-    tracing::info!(%ip, "administrator logged in");
+pub(crate) fn session_response(s: &AppState, ip: IpAddr, viewer: bool) -> Response {
+    let token = s.auth.new_session(viewer);
+    tracing::info!(%ip, viewer, "logged in");
     let secure = if s.auth.secure_cookie { "; Secure" } else { "" };
     let cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}{secure}");
     let mut res = Json(json!({ "ok": true, "token": token })).into_response();

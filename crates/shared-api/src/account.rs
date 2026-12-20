@@ -120,7 +120,48 @@ pub async fn change_password(State(s): State<AppState>, req: Request) -> Respons
         return e(StatusCode::INTERNAL_SERVER_ERROR, "storage error");
     }
     journal(&s, "change_password", "changed in the web interface");
-    session_response(&s, ip)
+    session_response(&s, ip, false)
+}
+
+/// Whether a read-only login exists (never its password).
+pub async fn viewer_status(State(s): State<AppState>) -> Response {
+    Json(json!({ "set": matches!(s.storage.viewer_hash(), Ok(Some(_))) })).into_response()
+}
+
+/// Sets or replaces the password of the read-only login. Everyone signed in with the old one is signed out.
+pub async fn viewer_set(State(s): State<AppState>, headers: HeaderMap, Json(b): Json<PwBody>) -> Response {
+    if via_token(&headers) {
+        return e(StatusCode::FORBIDDEN, "not available with an API token");
+    }
+    if let Ok(Some((admin, _))) = s.storage.admin_hash() {
+        let pw = b.password.clone();
+        if tokio::task::spawn_blocking(move || verify_password(&pw, &admin))
+            .await
+            .unwrap_or(false)
+        {
+            return e(StatusCode::BAD_REQUEST, "use a different password from the administrator's");
+        }
+    }
+    let pw = b.password;
+    let phc = match tokio::task::spawn_blocking(move || hash_password(&pw)).await {
+        Ok(Ok(p)) => p,
+        Ok(Err(m)) => return e(StatusCode::BAD_REQUEST, &m),
+        Err(_) => return e(StatusCode::INTERNAL_SERVER_ERROR, "hashing failed"),
+    };
+    if s.storage.set_viewer_hash(&phc, aerolith_core::journal::now_unix()).is_err() {
+        return e(StatusCode::INTERNAL_SERVER_ERROR, "storage error");
+    }
+    journal(&s, "set_viewer_password", "read-only login created or changed");
+    Json(json!({ "ok": true })).into_response()
+}
+
+pub async fn viewer_clear(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    if via_token(&headers) {
+        return e(StatusCode::FORBIDDEN, "not available with an API token");
+    }
+    let _ = s.storage.clear_viewer();
+    journal(&s, "clear_viewer_password", "read-only login removed");
+    Json(json!({ "ok": true })).into_response()
 }
 
 fn journal(s: &AppState, action: &'static str, reason: &'static str) {

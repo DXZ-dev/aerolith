@@ -366,6 +366,44 @@ impl Control {
         json!({ "results": r.into_iter().map(|(c, r)| json!({ "channel": c, "ok": r.is_ok(), "error": r.err() })).collect::<Vec<_>>() })
     }
 
+    /// Announces smart-home devices (cameras, plugs, speakers…) the first time they are recognised.
+    /// The first pass after a start only learns them, so a restart does not repeat old news.
+    async fn watch_smart(&self, seen: &mut Option<std::collections::HashSet<String>>) {
+        let d = self.devices().await;
+        let mut now_seen: Vec<(String, String, Vec<String>)> = vec![];
+        for x in d["devices"].as_array().into_iter().flatten() {
+            let kinds: Vec<String> = x["smart_home"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            if kinds.is_empty() {
+                continue;
+            }
+            let key = x["mac"].as_str().or_else(|| x["key"].as_str()).unwrap_or_default().to_string();
+            let name = x["name"]
+                .as_str()
+                .map_or_else(|| x["ip"].to_string().replace('"', ""), str::to_string);
+            now_seen.push((key, name, kinds));
+        }
+        let first = seen.is_none();
+        let set = seen.get_or_insert_with(Default::default);
+        for (key, name, kinds) in now_seen {
+            if key.is_empty() || !set.insert(key.clone()) || first {
+                continue;
+            }
+            self.alert(
+                "smart_device_new",
+                &key,
+                format!("New smart-home device: {name}"),
+                format!(
+                    "It looks like {}, judging by the services it contacts. Check that it is yours.",
+                    kinds.join(", ")
+                ),
+            )
+            .await;
+        }
+    }
+
     /// Learns which devices exist and announces new ones (the first run only learns).
     async fn watch_devices(&self) {
         let own: Vec<String> = if_addrs::get_if_addrs()
@@ -402,6 +440,15 @@ impl Control {
                     ),
                 )
                 .await;
+                if self.quarantine_new(&n.mac).await {
+                    self.alert(
+                        "new_device",
+                        &format!("q:{}", n.mac),
+                        format!("{} is in quarantine", n.ip),
+                        "It cannot look up new names until you approve it in Devices.".to_string(),
+                    )
+                    .await;
+                }
             }
         }
         let _op = self.ops.lock().await;
@@ -579,6 +626,7 @@ pub(super) fn spawn(ctl: Ctl) -> tokio::task::JoinHandle<()> {
         tokio::time::sleep(Duration::from_secs(60)).await;
         let mut tick = tokio::time::interval(Duration::from_secs(30));
         let (mut n, mut down_ticks, mut down_flag) = (0u64, 0u32, false);
+        let mut smart_seen: Option<std::collections::HashSet<String>> = None;
         let mut prev: HashMap<IpAddr, Prev> = HashMap::new();
         let mut list_errors: HashMap<String, String> = HashMap::new();
         loop {
@@ -635,6 +683,7 @@ pub(super) fn spawn(ctl: Ctl) -> tokio::task::JoinHandle<()> {
                 ctl.watch_devices().await;
                 ctl.watch_behaviour(&mut prev).await;
                 ctl.maybe_weekly_report().await;
+                ctl.watch_smart(&mut smart_seen).await;
             }
         }
     })

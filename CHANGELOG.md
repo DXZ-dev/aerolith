@@ -3,6 +3,20 @@ Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-20
+### Added
+- Quarantine for new devices (opt-in): a device that appears after AEROLITH has learned the network cannot look up names until you approve it; you can also quarantine any device by hand. Works through DNS only.
+- Four more alert events: internet much slower than usual, a popular service stops answering, a router or switch stops answering (three failed reads), a new smart-home device appears.
+- Automatic profiles can target a device group (`group:NAME`).
+- Monthly report: a self-contained page (last 30 days) to keep, print or save as PDF.
+- Grafana dashboard for the Prometheus metrics (docs/MONITORING.md).
+- Read-only login: a second password that can look at the status pages but cannot change anything or open credentials, tokens, alerts, backups, router details or the query log. Its sessions live in memory (a restart signs them out) and end when its password changes or is removed.
+- Encrypted backups: download a copy encrypted with a passphrase (argon2id + ChaCha20-Poly1305) and put it back with `aerolithd restore-backup FILE.enc`; the Settings screen now also lists, makes, restores and deletes the daily backups.
+
+### Not verified
+- The automatic quarantine of a genuinely new device on a real network (the mechanism, blocking and approving, was run on the test VM; the "new device appears" trigger is the existing detector).
+- The Grafana dashboard in a real Grafana; slow-internet and service-down alerts in real incidents.
+
 ## [0.1.8] - 2026-12-20
 ### Added
 - Alert channels: ntfy (phone push with no account) and Home Assistant (every alert as the event `aerolith_alert`, plus an optional notification service). Webhook bodies now also carry `content` for Discord-style hooks. Tokens are never shown again, never logged, never in error messages. Tested end to end against simulated receivers (unit tests and a run on the test VM), not against a real Home Assistant or ntfy server.
