@@ -3,6 +3,9 @@ Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
 ### Added
+- Customizable Overview: add, hide, drag, reorder and resize cards (saved in the browser); new cards for connected devices, internet speed (light automatic test, schedule you choose), services and sites that are slow or unreachable today, and the network scan.
+- Spanish and English interface with a language selector (follows the browser by default).
+- Hardware-aware sizing: CPUs, usable memory (container limits honoured), disk and virtual or physical machine are detected at every start and at install time (`aerolithd --print-hardware`); the query log size follows the machine. A network scan every six hours (and on demand) turns what it measures into a short list of improvements.
 - Everyday controls: pause the internet for one device or everyone, ready-made device profiles (bedtime, school hours, work focus, guest), and skipping the blocklists for one device.
 - One-click threat protection (phishing, scams, malware, abused TLDs); detection of devices using their own secure DNS and of bursts of machine-generated names; Firefox secure-DNS check answered so it keeps using this network's DNS.
 - Weekly report by Telegram/webhook (Mondays 09:00, opt-in); two servers can follow one main server (shared rules, lists, names, limits and profiles).

@@ -1836,10 +1836,12 @@ pub mod backup;
 mod doctor;
 mod family;
 mod games;
+mod internet;
 mod local;
 mod metrics;
 mod protect;
 mod qlog;
+mod scan;
 mod sync;
 
 type Ctl = Arc<Control>;
@@ -2059,6 +2061,8 @@ pub fn routes(ctl: Ctl, app: shared_api::AppState) -> Router {
         .merge(alerts::routes())
         .merge(auto::routes())
         .merge(family::routes())
+        .merge(internet::routes())
+        .merge(scan::routes())
         .merge(sync::routes())
         .merge(doctor::routes())
         .merge(metrics::routes())
@@ -2137,10 +2141,26 @@ pub fn spawn_background(ctl: Ctl) -> Vec<tokio::task::JoinHandle<()>> {
     let al = alerts::spawn(ctl3.clone());
     let au = auto::spawn(ctl3.clone());
     let sy = sync::spawn(ctl3.clone());
+    let it = internet::spawn(ctl3.clone());
+    let sc = scan::spawn(ctl3.clone());
     let gm = games::spawn(ctl3.clone());
     let bk = backup::spawn(ctl3.clone());
     let ql = qlog::spawn(ctl3.clone());
-    vec![t, a, e, netcheck, ql, bk, gm, al, au, sy, crate::health::HealthState::spawn(ctl3)]
+    vec![
+        t,
+        a,
+        e,
+        netcheck,
+        ql,
+        bk,
+        gm,
+        al,
+        au,
+        sy,
+        it,
+        sc,
+        crate::health::HealthState::spawn(ctl3),
+    ]
 }
 
 /// Updates lists that were never downloaded or are older than a day; checks hourly.

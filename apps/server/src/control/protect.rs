@@ -19,6 +19,10 @@ impl Control {
         self.resolver.set_block_mode(s.nx_block(&self.base));
         self.resolver.set_rate_limit(s.rate_limit());
         self.resolver.set_secure_dns_check(s.secure_dns_check_on());
+        // Sized to this machine (CPUs, usable memory), detected at start.
+        self.resolver
+            .query_log()
+            .set_capacity(crate::hardware::current(&self.data_dir).1.query_log_entries);
     }
 
     fn protect_view(&self) -> serde_json::Value {

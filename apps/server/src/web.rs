@@ -7,6 +7,7 @@ use axum::Router;
 
 const INDEX: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
+const I18N_JS: &str = include_str!("../web/i18n.js");
 const APP_CSS: &str = include_str!("../web/app.css");
 const LOGO: &str = include_str!("../web/logo.svg");
 
@@ -34,6 +35,10 @@ pub fn routes() -> Router {
         .route(
             "/app.js",
             get(|| async { asset_named("app.js", APP_JS, "text/javascript; charset=utf-8") }),
+        )
+        .route(
+            "/i18n.js",
+            get(|| async { asset_named("i18n.js", I18N_JS, "text/javascript; charset=utf-8") }),
         )
         .route("/logo.svg", get(|| async { asset(LOGO, "image/svg+xml") }))
         .route("/favicon.svg", get(|| async { asset(LOGO, "image/svg+xml") }))
@@ -98,7 +103,7 @@ mod tests {
             "fetch(`http",
             "import(\"http",
         ];
-        for f in [super::INDEX, super::APP_JS, super::APP_CSS] {
+        for f in [super::INDEX, super::APP_JS, super::I18N_JS, super::APP_CSS] {
             for l in loaders {
                 assert!(!f.contains(l), "web UI must not load external resources ({l})");
             }

@@ -265,6 +265,13 @@ if [[ $NO_START -eq 1 ]]; then
 fi
 
 # --- 13-14. start and health check ------------------------------------------------------------
+# Hardware check: what this machine is and how AEROLITH sizes itself to it (it re-checks at every start).
+hw="$(runuser -u "$SVC_USER" -- "$PREFIX/bin/aerolithd" --config "$CONF" --print-hardware 2>/dev/null || true)"
+if [[ -n "$hw" ]]; then
+  say "This machine: $(sed -n 's/^machine=//p' <<<"$hw"), $(sed -n 's/^cpus=//p' <<<"$hw") CPU, $(sed -n 's/^memory_usable=//p' <<<"$hw") memory, $(sed -n 's/^disk_free=//p' <<<"$hw") free disk"
+  say "Sized as a $(sed -n 's/^tier=//p' <<<"$hw") machine: cache profile $(sed -n 's/^cache_profile=//p' <<<"$hw"), $(sed -n 's/^query_log_entries=//p' <<<"$hw") recent queries kept"
+  sed -n 's/^note=/    note: /p' <<<"$hw"
+fi
 # Effective addresses: the configuration file plus settings changed in the web interface.
 effective="$(runuser -u "$SVC_USER" -- "$PREFIX/bin/aerolithd" --config "$CONF" --print-effective 2>/dev/null || true)"
 api_listen="$(sed -n 's/^api_listen=//p' <<<"$effective")"; api_listen="${api_listen:-127.0.0.1:8053}"

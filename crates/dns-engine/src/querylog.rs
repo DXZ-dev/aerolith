@@ -3,13 +3,14 @@
 use aerolith_core::querylog::{QueryFilter, QueryRow};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
 pub const CAPACITY: usize = 20_000;
 
 pub struct QueryLog {
     on: AtomicBool,
     next_id: AtomicI64,
+    cap: AtomicUsize,
     ring: Mutex<VecDeque<QueryRow>>,
 }
 
@@ -18,6 +19,7 @@ impl Default for QueryLog {
         Self {
             on: AtomicBool::new(true),
             next_id: AtomicI64::new(1),
+            cap: AtomicUsize::new(CAPACITY),
             ring: Mutex::new(VecDeque::with_capacity(1024)),
         }
     }
@@ -36,6 +38,16 @@ impl QueryLog {
         }
     }
 
+    /// How many recent queries are kept (older ones are dropped at once if this shrinks).
+    pub fn set_capacity(&self, n: usize) {
+        let n = n.clamp(500, 200_000);
+        self.cap.store(n, Ordering::Relaxed);
+        let mut q = self.ring.lock();
+        while q.len() > n {
+            q.pop_front();
+        }
+    }
+
     pub fn clear(&self) {
         self.ring.lock().clear();
     }
@@ -46,7 +58,8 @@ impl QueryLog {
         }
         r.id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut q = self.ring.lock();
-        if q.len() >= CAPACITY {
+        let cap = self.cap.load(Ordering::Relaxed);
+        while q.len() >= cap {
             q.pop_front();
         }
         q.push_back(r);

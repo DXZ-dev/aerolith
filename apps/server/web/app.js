@@ -1,4 +1,40 @@
 "use strict";
+// ---------- language (English / Español) ----------
+// The English text in the code is the key: Spanish comes from i18n.js (exact text or a pattern for
+// text with numbers). Anything without a translation stays in English.
+const I18N = window.AEROLITH_I18N || { es: {}, patterns: [] };
+let LANG = (() => {
+  try { const v = localStorage.getItem("aerolith.lang"); if (v === "es" || v === "en") return v; } catch { /* no storage */ }
+  return (navigator.language || "en").toLowerCase().startsWith("es") ? "es" : "en";
+})();
+const PATTERNS = (I18N.patterns || []).map(([re, to]) => [new RegExp(re), to]);
+function tr(s) {
+  if (LANG !== "es" || typeof s !== "string" || s === "") return s;
+  const hit = I18N.es[s];
+  if (hit !== undefined) return hit;
+  for (const [re, to] of PATTERNS) if (re.test(s)) return s.replace(re, to);
+  return s;
+}
+function setLang(l) {
+  LANG = l;
+  try { localStorage.setItem("aerolith.lang", l); } catch { /* not kept */ }
+  document.documentElement.lang = l;
+  translateStatic();
+  render(true);
+}
+// The fixed parts of index.html (the English text is remembered the first time).
+function translateStatic() {
+  for (const [sel, attr] of [[".skip", null], [".brand small", null], ["#find", "aria-label"]]) {
+    const el = document.querySelector(sel);
+    if (!el) continue;
+    if (attr) { el.dataset.en = el.dataset.en || el.getAttribute(attr); el.setAttribute(attr, tr(el.dataset.en)); continue; }
+    el.dataset.en = el.dataset.en || el.textContent;
+    el.textContent = tr(el.dataset.en);
+  }
+  const f = document.getElementById("find");
+  if (f) { const kbd = f.querySelector(".kbd"); f.dataset.enLabel = f.dataset.enLabel || f.firstChild.textContent.trim(); f.firstChild.textContent = tr(f.dataset.enLabel) + " "; if (kbd) f.append(kbd); }
+}
+
 // AEROLITH Server web interface. Visual language from the AEROLITH Figma design; every number
 // comes from the engine's API. Screens whose engine is not built yet say so and show no data.
 
@@ -38,6 +74,7 @@ const LIVE = new Set(["overview", "diagnostics", "doctor", "dns", "cache", "devi
 const LIVE_MS = 5000;
 let timer = null;
 
+const TR_ATTRS = new Set(["placeholder", "title", "aria-label", "alt"]);
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -46,9 +83,9 @@ function h(tag, attrs, ...kids) {
     else if (k === "grow") el.style.flexGrow = String(v); // CSSOM: allowed by the CSP
     else if (k === "pct2") el.style.width = `${Math.max(0, Math.min(100, v))}%`;
     else if (k === "pct") el.style.height = `${Math.max(0, Math.min(100, v))}%`;
-    else el.setAttribute(k, v === true ? "" : v);
+    else el.setAttribute(k, v === true ? "" : TR_ATTRS.has(k) ? tr(String(v)) : v);
   }
-  for (const k of kids.flat(Infinity)) if (k != null && k !== false) el.append(k instanceof Node ? k : String(k));
+  for (const k of kids.flat(Infinity)) if (k != null && k !== false) el.append(k instanceof Node ? k : typeof k === "string" ? tr(k) : String(k));
   return el;
 }
 function svg(name) {
@@ -103,10 +140,174 @@ function lanAddr(sys) {
   return ((sys.dns_listen || []).find((a) => !a.startsWith("127.")) || "127.0.0.1:53").replace(/:\d+$/, "");
 }
 
+// ---------- customizable overview ----------
+// [id, name, default width in columns (of 3)]
+const OV_META = [
+  ["quality", "Network quality", 1], ["latency", "Latency", 1], ["blocked", "Blocked by AEROLITH", 1],
+  ["speed", "Internet speed", 1], ["services", "Services and sites", 2], ["scan", "Network scan", 2],
+  ["devices", "Connected devices", 2], ["protection", "Protection center", 1],
+  ["traffic", "Real-time traffic", 2], ["activity", "DNS activity", 1],
+  ["latencychart", "Latency chart", 1], ["pipeline", "Query pipeline", 1], ["connection", "Connection details", 1],
+  ["optimization", "Optimization", 3],
+];
+const OV_KEY = "aerolith.overview.v1";
+let ovEdit = false;
+function ovLoad() {
+  const known = new Map(OV_META.map((m) => [m[0], m]));
+  try {
+    const raw = JSON.parse(localStorage.getItem(OV_KEY));
+    if (raw && Array.isArray(raw.items)) {
+      const items = raw.items.filter((i) => known.has(i.id)).map((i) => ({ id: i.id, span: [1, 2, 3].includes(i.span) ? i.span : known.get(i.id)[2], hidden: !!i.hidden }));
+      for (const m of OV_META) if (!items.some((i) => i.id === m[0])) items.push({ id: m[0], span: m[2], hidden: false });
+      return items;
+    }
+  } catch { /* fall through to the default layout */ }
+  return OV_META.map(([id, , span]) => ({ id, span, hidden: false }));
+}
+function ovSave(items) { try { localStorage.setItem(OV_KEY, JSON.stringify({ items })); } catch { /* private mode: layout is not kept */ } }
+
+function overviewShell(W, headEl) {
+  const items = ovLoad();
+  const redraw = () => render(true);
+  const commit = () => { ovSave(items); redraw(); };
+  const title = (id) => OV_META.find((m) => m[0] === id)[1];
+  const move = (id, d) => {
+    const vis = items.filter((x) => !x.hidden);
+    const t = vis[vis.findIndex((x) => x.id === id) + d];
+    if (!t) return;
+    const a = items.findIndex((x) => x.id === id), b = items.findIndex((x) => x.id === t.id);
+    [items[a], items[b]] = [items[b], items[a]];
+    commit();
+  };
+  let dragId = null;
+  const build = (it) => { try { return W[it.id](); } catch (e) { return card(title(it.id), null, h("p", { class: "err" }, e.message)); } };
+  const wrapItem = (it) => {
+    const el = h("div", { class: "ov-item span-" + it.span + (ovEdit ? " editing" : ""), "data-id": it.id, draggable: ovEdit ? "true" : null }, build(it));
+    if (ovEdit) {
+      el.append(h("div", { class: "ov-tools", role: "group", "aria-label": "Card controls" },
+        h("button", { type: "button", class: "quiet small-btn", "aria-label": "Move earlier", title: "Move earlier", onclick: () => move(it.id, -1) }, "←"),
+        h("button", { type: "button", class: "quiet small-btn", "aria-label": "Move later", title: "Move later", onclick: () => move(it.id, 1) }, "→"),
+        h("button", { type: "button", class: "quiet small-btn", title: "Change the width", onclick: () => { it.span = (it.span % 3) + 1; commit(); } }, ["Narrow", "Medium", "Wide"][it.span - 1]),
+        h("button", { type: "button", class: "quiet small-btn", "aria-label": "Hide this card", title: "Hide this card", onclick: () => { it.hidden = true; commit(); } }, "✕")));
+      el.addEventListener("dragstart", (ev) => { dragId = it.id; ev.dataTransfer.effectAllowed = "move"; try { ev.dataTransfer.setData("text/plain", it.id); } catch { /* some browsers refuse */ } el.classList.add("dragging"); });
+      el.addEventListener("dragend", () => el.classList.remove("dragging"));
+      el.addEventListener("dragover", (ev) => { if (dragId && dragId !== it.id) { ev.preventDefault(); el.classList.add("dragover"); } });
+      el.addEventListener("dragleave", () => el.classList.remove("dragover"));
+      el.addEventListener("drop", (ev) => {
+        ev.preventDefault(); el.classList.remove("dragover");
+        if (!dragId || dragId === it.id) return;
+        const [m] = items.splice(items.findIndex((x) => x.id === dragId), 1);
+        items.splice(items.findIndex((x) => x.id === it.id), 0, m);
+        dragId = null; commit();
+      });
+    }
+    return el;
+  };
+  const hidden = items.filter((x) => x.hidden);
+  const customize = h("button", { type: "button", class: "quiet", onclick: () => { ovEdit = !ovEdit; redraw(); } }, ovEdit ? "Done" : "Customize");
+  headEl.append(customize);
+  const bar = ovEdit ? h("div", { class: "section" }, card("Customize your overview", "Drag cards to reorder them, or use the arrows. Change a card's width, hide it, or add it back.",
+    hidden.length ? h("div", { class: "btn-row" }, h("span", { class: "small" }, "Add a card:"), hidden.map((it) => h("button", { type: "button", class: "quiet small-btn", onclick: () => { it.hidden = false; commit(); } }, "+ " + tr(title(it.id))))) : h("p", { class: "small" }, "All cards are shown."),
+    h("div", { class: "btn-row" }, h("button", { type: "button", onclick: () => { ovEdit = false; redraw(); } }, "Done"), h("button", { type: "button", class: "quiet", onclick: () => { try { localStorage.removeItem(OV_KEY); } catch { /* nothing to reset */ } redraw(); } }, "Reset to default")),
+    h("p", { class: "note" }, "The layout is saved in this browser."))) : null;
+  return [headEl, bar, h("div", { class: "ov-grid" }, items.filter((i) => !i.hidden).map(wrapItem))];
+}
+
+function devicesWidget(dev) {
+  const list = (dev.devices || []).filter((x) => !x.is_router && x.category !== "this server");
+  const using = list.filter((x) => x.uses_aerolith).length;
+  const recent = list.slice().sort((a, b) => (b.last_seen_unix || 0) - (a.last_seen_unix || 0)).slice(0, 7);
+  return card("Connected devices", `${list.length} on the network`,
+    h("p", { class: "small" }, `${using} use AEROLITH as their DNS`),
+    recent.length ? h("ul", { class: "devlist" }, recent.map((x) => h("li", {},
+      h("span", { class: "dot " + (x.last_seen_unix && dev.now_unix - x.last_seen_unix < 300 ? "ok" : "") }),
+      h("b", {}, x.name || x.suggested_name || "Unnamed device"), h("span", { class: "small" }, String(x.ip)),
+      x.activity && x.activity.profile && x.activity.profile !== "idle" ? h("span", { class: "tag gap" }, x.activity.label) : null,
+      x.paused_until ? h("span", { class: "tag warn gap" }, "Paused") : null)))
+      : h("p", { class: "empty" }, "No devices seen yet."),
+    h("a", { class: "link", href: "#devices" }, "All devices"));
+}
+
+function speedWidget(inet) {
+  const sp = inet && inet.speed;
+  const last = sp && sp.last_good;
+  const msg = h("p", { class: "note", role: "status" });
+  const run = async (ev) => {
+    ev.target.disabled = true; msg.className = "note"; msg.textContent = "Measuring… this takes about 15 seconds.";
+    try { await post("/internet/test", { what: "speed" }); render(true); }
+    catch (e) { msg.className = "err"; msg.textContent = e.message; ev.target.disabled = false; }
+  };
+  const mbps = (v) => (v == null ? "—" : [v.toFixed(1), h("small", {}, " Mbps")]);
+  const every = h("select", { "aria-label": "How often to measure", onchange: async (ev) => { try { await api("/internet/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ speed_every_min: Number(ev.target.value) }) }); render(true); } catch (e) { msg.className = "err"; msg.textContent = e.message; } } },
+    ...[[0, "Never automatically"], [30, "Every 30 minutes"], [60, "Every hour"], [180, "Every 3 hours"], [360, "Every 6 hours"]].map(([v, t]) => h("option", { value: String(v), selected: sp && sp.every_min === v ? true : null }, t)));
+  const hist = sp ? sp.history.filter((x) => x.down_mbps != null) : [];
+  return card("Internet speed", last ? "Measured " + ago(last.ts) : "No measurement yet",
+    sp ? [
+      h("div", { class: "rates" },
+        h("div", {}, h("span", { class: "stat cy" }, mbps(last && last.down_mbps)), h("div", { class: "small" }, "↓ download")),
+        h("div", {}, h("span", { class: "stat gr" }, mbps(last && last.up_mbps)), h("div", { class: "small" }, "↑ upload"))),
+      sp.last && sp.last.error ? h("p", { class: "err" }, sp.last.error) : null,
+      hist.length > 1 ? lineChart([{ label: "Download", color: "#22d3ee", values: hist.map((x) => x.down_mbps) }], { unit: "Mbps", height: 110, label: "Download speed over time" }) : null,
+      h("div", { class: "btn-row" }, h("button", { type: "button", class: "quiet", onclick: run }, "Measure now"), every),
+      msg,
+      h("p", { class: "note" }, sp.note),
+      sp.data_per_day_mb ? h("p", { class: "note" }, `Uses about ${sp.data_per_day_mb} MB a day on the schedule above.`) : null]
+      : h("p", { class: "err" }, "Could not load the speed data."));
+}
+
+function scanWidget(sc) {
+  if (!sc) return card("Network scan", null, h("p", { class: "err" }, "Could not load the network scan."));
+  const last = sc.last;
+  const msg = h("p", { class: "note", role: "status" });
+  const run = async (ev) => {
+    ev.target.disabled = true; msg.className = "note"; msg.textContent = "Scanning… a few seconds.";
+    try { await post("/scan/run", {}); render(true); }
+    catch (e) { msg.className = "err"; msg.textContent = e.message; ev.target.disabled = false; }
+  };
+  const SEV = { bad: "bad", warn: "warn", info: "" };
+  const hw = sc.hardware;
+  const gib = (b) => (b == null ? "?" : (b / 1073741824).toFixed(1) + " GiB");
+  return card("Network scan", last ? "Scanned " + ago(last.ts) : "The first scan runs a couple of minutes after start",
+    last ? [
+      h("p", { class: "small" }, `${last.devices.total} devices on the network, ${last.devices.using_aerolith} use AEROLITH` + (last.router.latency_ms != null ? ` · router answers in ${last.router.latency_ms} ms` : "")),
+      last.suggestions.length
+        ? h("ul", { class: "findings" }, last.suggestions.slice(0, 6).map((x) => h("li", { class: "finding " + x.severity },
+            h("i", { class: "fmark" }, x.severity === "bad" ? "✕" : x.severity === "warn" ? "!" : "i"),
+            h("div", {}, h("b", {}, x.title), h("p", { class: "small" }, x.why), h("p", { class: "advice" }, x.action)))))
+        : h("p", { class: "ok-text" }, "Nothing to improve was found in this scan.")]
+      : h("p", { class: "empty" }, "No scan yet."),
+    h("div", { class: "btn-row" }, h("button", { type: "button", class: "quiet", onclick: run }, "Scan now")),
+    msg,
+    h("p", { class: "note" }, `This machine: ${hw.kind}, ${hw.cpus} CPU${hw.cpus === 1 ? "" : "s"}, ${gib(hw.memory_effective)} usable memory. AEROLITH sized itself as a ${sc.tuning.tier} machine (cache ${String(sc.tuning.cache_profile).replace("_", " ")}, ${fmt(sc.tuning.query_log_entries)} recent queries kept).`), h("p", { class: "note" }, sc.note));
+}
+
+function servicesWidget(inet) {
+  const sv = inet && inet.services;
+  if (!sv) return card("Services and sites", null, h("p", { class: "err" }, "Could not load the service checks."));
+  const bad = sv.items.filter((i) => ["down", "slow", "unstable"].includes(i.state));
+  const earlier = sv.items.filter((i) => i.problems_today > 0 && !bad.includes(i));
+  const LABEL = { down: "Unreachable", slow: "Slow", unstable: "Unstable" };
+  const msg = h("p", { class: "note", role: "status" });
+  const check = async (ev) => {
+    ev.target.disabled = true; msg.textContent = "Checking every service…";
+    try { await post("/internet/test", { what: "services" }); render(true); }
+    catch (e) { msg.className = "err"; msg.textContent = e.message; ev.target.disabled = false; }
+  };
+  return card("Services and sites", sv.measured ? `${sv.measured} checked from this server` : "First check in a moment",
+    sv.hint ? h("p", { class: "note" }, sv.hint) : null,
+    bad.length ? h("ul", { class: "plain" }, bad.map((i) => h("li", {}, h("span", { class: "tag gap " + (i.state === "down" ? "bad" : "warn") }, LABEL[i.state]), h("b", {}, i.name),
+      i.avg_ms != null ? ` ${Math.round(i.avg_ms)} ms` + (i.usual_ms ? ` (usually ${i.usual_ms} ms)` : "") : "")))
+      : sv.measured ? h("p", { class: "ok-text" }, "Everything checked is answering normally right now.") : h("p", { class: "empty" }, "Waiting for the first check…"),
+    earlier.length ? h("p", { class: "small" }, "Had problems earlier today: " + earlier.map((i) => `${i.name} (${i.problems_today})`).join(", ")) : null,
+    h("div", { class: "btn-row" }, h("button", { type: "button", class: "quiet", onclick: check }, "Check now")), msg,
+    h("p", { class: "note" }, sv.note));
+}
+
 // ---------- screens ----------
 const SCREENS = {
   async overview() {
     const [health, s, cache, ups, sys, hs, tr, rv] = await Promise.all([api("/health"), api("/dns/stats"), api("/cache/stats"), api("/dns/upstreams"), api("/system"), api("/health-score"), api("/traffic"), api("/dns/resolvers")]);
+    const [dev, inet, scan] = await Promise.all([api("/devices").catch(() => ({ devices: [] })), api("/internet").catch(() => null), api("/scan").catch(() => null)]);
     const pref = preferred(ups);
     const parts = [["blocked", "Blocked", s.blocked], ["cached", "From cache", s.cache_hits], ["forwarded", "Forwarded", s.forwarded], ["failed", "Failed", s.upstream_failures]];
     const blockedShare = s.queries ? s.blocked / s.queries : null;
@@ -121,51 +322,51 @@ const SCREENS = {
     const timeline = (hs.timeline || []).map((p) => ({ a: Math.max(0, p.queries - p.blocked), b: p.blocked }));
     const route = (hash, text) => h("a", { class: "link", href: "#" + hash }, text);
     const tool = (title, value, detail, hash) => h("a", { class: "tool", href: "#" + hash }, h("b", {}, title), h("span", { class: "cy" }, value), h("small", {}, detail));
-    return [
-      head(greeting(), "Your network, measured live. Everything on this page is real data from this server.", protectionPill(sys, ups)),
-      h("div", { class: "grid g3" },
-        h("section", { class: "card hero" }, h("p", { class: "eyebrow" }, "Network quality"),
+    const W = {
+      quality: () => h("section", { class: "card hero" }, h("p", { class: "eyebrow" }, "Network quality"),
           h("div", { class: "ring-row" }, ringGauge(hs.score, "Network quality", hs.score == null ? "#6b7f93" : hs.score >= 75 ? "#34d399" : hs.score >= 50 ? "#22d3ee" : "#f87171"),
             h("div", {}, h("div", { class: "stat-label" }, hs.score == null ? "Measuring…" : hs.label), h("p", { class: "small" }, hs.score == null ? `${hs.samples} of ${hs.needed} measurements` : hs.explanation)))),
-        h("section", { class: "card hero" }, h("p", { class: "eyebrow" }, "Latency"),
+      latency: () => h("section", { class: "card hero" }, h("p", { class: "eyebrow" }, "Latency"),
           h("div", { class: "stat cy" }, netNow ? [netNow.net_ms.toFixed(0), h("small", {}, "ms")] : na("measuring…")),
           h("div", { class: "stat-foot" }, h("span", {}, "internet"), h("b", {}, dnsNow ? `DNS ${dnsNow.dns_ms.toFixed(0)} ms` : "DNS —"))),
-        h("section", { class: "card hero" }, h("p", { class: "eyebrow" }, "Blocked by AEROLITH"),
+      blocked: () => h("section", { class: "card hero" }, h("p", { class: "eyebrow" }, "Blocked by AEROLITH"),
           h("div", { class: "stat cy" }, fmt(s.blocked)),
-          h("div", { class: "stat-foot" }, h("span", {}, "ads, trackers and threats"), h("b", {}, blockedShare == null ? "—" : pct(blockedShare) + " of queries")))),
-      h("div", { class: "grid g21 section" },
-        card("Real-time traffic", iface ? `This server's ${iface.name} interface` : "No interface data",
+          h("div", { class: "stat-foot" }, h("span", {}, "ads, trackers and threats"), h("b", {}, blockedShare == null ? "—" : pct(blockedShare) + " of queries"))),
+      traffic: () => card("Real-time traffic", iface ? `This server's ${iface.name} interface` : "No interface data",
           iface ? [h("div", { class: "rates" },
             h("div", {}, h("span", { class: "stat cy" }, last ? rate(last.rx_bps) : "—"), h("div", { class: "small" }, "↓ download")),
             h("div", {}, h("span", { class: "stat gr" }, last ? rate(last.tx_bps) : "—"), h("div", { class: "small" }, "↑ upload"))), bars(iface.samples, trafficMax)] : h("p", { class: "empty" }, "Interface statistics are not available."),
           route("bandwidth", "Bandwidth details")),
-        card("Protection center", "Your network shield",
+      protection: () => card("Protection center", "Your network shield",
           h("ul", { class: "checks" },
             check(sys.filter_enabled && sys.blocked_domains > 0, "Ads, trackers & malware filtering", sys.filter_enabled ? `${fmt(sys.blocked_domains)} domains on ${sys.lists} list${sys.lists === 1 ? "" : "s"}` : "Filtering is turned off"),
             check(healthy > 0, "Resolvers", `${healthy} of ${ups.length} answering, automatic failover`),
             check(encrypted ? true : null, "Encrypted DNS", encrypted ? "Queries to the resolver cannot be read by your provider" : "Not in use: plain DNS"),
             check(sys.tls !== "off" || String(sys.web_listen).startsWith("127."), "Admin access", sys.tls !== "off" ? "HTTPS and login required" : "Local only, login required")),
-          route("protection", "Protection details"))),
-      h("div", { class: "grid g11 section" },
-        card("DNS activity", "Queries every 30 seconds", stackBars(timeline, { label: "Queries over time" }), route("activity", "Activity log")),
-        card("Latency", "Internet and DNS over the last hour", lineChart([
+          route("protection", "Protection details")),
+      activity: () => card("DNS activity", "Queries every 30 seconds", stackBars(timeline, { label: "Queries over time" }), route("activity", "Activity log")),
+      latencychart: () => card("Latency", "Internet and DNS over the last hour", lineChart([
           { label: "Internet", color: "#22d3ee", values: hist.map((x) => x.net_ms) },
-          { label: "DNS", color: "#34d399", values: hist.map((x) => x.dns_ms) }], { label: "Latency over time" }), route("diagnostics", "Diagnostics"))),
-      h("div", { class: "section" }, card("Optimization", "Tools for a smoother connection", h("div", { class: "tools" },
+          { label: "DNS", color: "#34d399", values: hist.map((x) => x.dns_ms) }], { label: "Latency over time" }), route("diagnostics", "Diagnostics")),
+      optimization: () => card("Optimization", "Tools for a smoother connection", h("div", { class: "tools" },
         tool("Fastest DNS", pref ? pref.name : "—", rv.auto_select ? `automatic scan every ${secLabel(rv.auto_select_secs)}` : "automatic scan is off", "dns"),
         tool("Smart cache", cache.enabled && cache.stats.hit_ratio != null ? pct(cache.stats.hit_ratio) : "—", cache.enabled ? `${fmt(cache.stats.prefetches || 0)} names refreshed ahead` : "cache is off", "cache"),
         tool("Activity detection", "Devices", "games, streaming and downloads per device", "adaptive"),
-        tool("Health score", hs.score == null ? "—" : String(hs.score), "factors and interface errors", "diagnostics")))),
-      h("div", { class: "grid g11 section" },
-        card("Query pipeline", "Where every query went",
+        tool("Health score", hs.score == null ? "—" : String(hs.score), "factors and interface errors", "diagnostics"))),
+      pipeline: () => card("Query pipeline", "Where every query went",
           h("div", { class: "flow-bar", role: "img", "aria-label": parts.map((p) => `${p[1]} ${p[2]}`).join(", ") }, s.queries ? parts.filter((p) => p[2] > 0).map((p) => h("span", { class: "seg-" + p[0], grow: p[2] })) : null),
           h("ul", { class: "legend" }, parts.map((p) => h("li", { class: p[0] }, h("b", {}, fmt(p[2])), h("span", {}, p[1])))),
           s.queries ? null : h("p", { class: "note" }, "No queries yet. Point a device's DNS at this server, or test with: nslookup example.com " + lanAddr(sys))),
-        card("Connection details", "This server", kv([
+      connection: () => card("Connection details", "This server", kv([
           ["Hostname", sys.hostname || "—"], ["DNS listening on", (sys.dns_listen || []).join(", ")],
           ["Web interface", `${sys.tls !== "off" ? "https" : "http"}://${sys.web_listen}`], ["Running for", duration(health.uptime_secs)],
-          ["Cache profile", String(sys.cache_profile).replace("_", " ")], ["Query logging", sys.query_log ? "On" : "Off (privacy)"], ["Version", sys.version]]))),
-    ];
+          ["Cache profile", String(sys.cache_profile).replace("_", " ")], ["Query logging", sys.query_log ? "On" : "Off (privacy)"], ["Version", sys.version]])),
+      devices: () => devicesWidget(dev),
+      speed: () => speedWidget(inet),
+      services: () => servicesWidget(inet),
+      scan: () => scanWidget(scan),
+    };
+    return overviewShell(W, head(greeting(), "Your network, measured live. Everything on this page is real data from this server.", protectionPill(sys, ups)));
   },
 
   async dns() {
@@ -687,6 +888,7 @@ const SCREENS = {
 
 function ago(ts) {
   const s = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+  if (LANG === "es") return s < 90 ? "justo ahora" : s < 5400 ? `hace ${Math.round(s / 60)} min` : s < 129600 ? `hace ${Math.round(s / 3600)} h` : `hace ${Math.round(s / 86400)} días`;
   return s < 90 ? "just now" : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`;
 }
 const hostPort = (ip, port) => (String(ip).includes(":") ? `[${ip}]:${port}` : `${ip}:${port}`);
@@ -1544,8 +1746,10 @@ async function sysBox(ok) {
   const st = await api("/auth/status").catch(() => null);
   const logout = st && st.required && st.authenticated
     ? h("button", { class: "quiet", type: "button", onclick: async () => { await post("/auth/logout").catch(() => {}); render(false); } }, "Log out") : null;
+  const lang = h("select", { class: "langsel", "aria-label": "Language", onchange: (ev) => setLang(ev.target.value) },
+    h("option", { value: "en", selected: LANG === "en" ? true : null }, "English"), h("option", { value: "es", selected: LANG === "es" ? true : null }, "Español"));
   box.replaceChildren(h("div", { class: "label" }, "System status"),
-    h("div", {}, h("span", { class: "dot " + (ok ? "ok" : "bad") }), h("strong", {}, ok ? "Service running" : "Service not reachable")), logout);
+    h("div", {}, h("span", { class: "dot " + (ok ? "ok" : "bad") }), h("strong", {}, ok ? "Service running" : "Service not reachable")), lang, logout);
 }
 
 async function render(first) {
@@ -1553,7 +1757,7 @@ async function render(first) {
   const id = location.hash.slice(1) || "overview";
   const main = document.getElementById("main");
   const label = NAV.flatMap((g) => g[1]).find((i) => i[0] === id)?.[1] || "Not found";
-  document.title = `${label} — AEROLITH Server`;
+  document.title = `${tr(label)} — AEROLITH Server`;
   try {
     let content;
     if (SCREENS[id]) content = await SCREENS[id]();
@@ -1571,7 +1775,7 @@ async function render(first) {
     main.replaceChildren(head(label, null), h("p", { class: "err" }, "Could not load data from the service: " + e.message));
   }
   if (!first) { window.scrollTo(0, 0); main.focus({ preventScroll: true }); }
-  if (LIVE.has(id)) timer = setTimeout(() => render(true), LIVE_MS);
+  if (LIVE.has(id) && !(id === "overview" && ovEdit)) timer = setTimeout(() => render(true), LIVE_MS);
 }
 
 // ---------- command palette: Ctrl+K (or /) jumps to any screen ----------
@@ -1608,4 +1812,6 @@ document.addEventListener("keydown", (ev) => {
 });
 
 window.addEventListener("hashchange", () => render(false));
+document.documentElement.lang = LANG;
+translateStatic();
 render(true);

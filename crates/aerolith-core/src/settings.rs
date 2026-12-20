@@ -75,6 +75,8 @@ pub struct Settings {
     pub last_report_week: Option<i64>,
     /// This server mirrors the shared settings of another AEROLITH server (see [`SyncCfg`]).
     pub sync: Option<SyncCfg>,
+    /// Minutes between automatic light speed tests (0 = off; default 60).
+    pub speed_every_min: Option<u32>,
 }
 
 /// Where alerts go and which events send one.
@@ -396,12 +398,28 @@ pub fn auto_cache_profile(mem_bytes: Option<u64>) -> CacheProfile {
     }
 }
 
+/// The memory limit of the container or plan this runs in, when there is one.
+pub fn memory_limit() -> Option<u64> {
+    ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok()?.trim().parse::<u64>().ok())
+        // "max" does not parse and huge values mean "no limit".
+        .find(|v| *v > 0 && *v < 1 << 50)
+}
+
+/// Memory this service may really use: the machine's, or the container limit if that is smaller.
 pub fn total_memory() -> Option<u64> {
-    std::fs::read_to_string("/proc/meminfo")
-        .ok()?
-        .lines()
-        .find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<u64>().ok())
-        .map(|k| k * 1024)
+    let machine = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<u64>().ok())
+        })
+        .map(|k| k * 1024);
+    match (machine, memory_limit()) {
+        (Some(m), Some(l)) => Some(m.min(l)),
+        (m, l) => m.or(l),
+    }
 }
 
 impl Settings {
@@ -410,6 +428,9 @@ impl Settings {
             Some(m) => m == "nxdomain",
             None => base.dns.block_mode == crate::config::BlockMode::Nxdomain,
         }
+    }
+    pub fn speed_every(&self) -> u32 {
+        self.speed_every_min.unwrap_or(60)
     }
     pub fn secure_dns_check_on(&self) -> bool {
         self.secure_dns_check.unwrap_or(true)
@@ -566,6 +587,11 @@ impl Settings {
             {
                 return Err(Error::Config("the Telegram token or chat id is not valid".into()));
             }
+        }
+        if self.speed_every_min.is_some_and(|m| m != 0 && !(15..=1440).contains(&m)) {
+            return Err(Error::Config(
+                "the speed test interval must be off or between 15 and 1440 minutes".into(),
+            ));
         }
         if let Some(s) = &self.sync {
             let ok = reqwest_free_url_ok(&s.primary_url);

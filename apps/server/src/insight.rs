@@ -470,7 +470,7 @@ fn meminfo() -> HashMap<String, u64> {
         .collect()
 }
 
-fn self_rss() -> Option<u64> {
+pub fn self_rss() -> Option<u64> {
     std::fs::read_to_string("/proc/self/status")
         .ok()?
         .lines()
@@ -479,6 +479,11 @@ fn self_rss() -> Option<u64> {
                 .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
         })
         .map(|k| k * 1024)
+}
+
+/// (total, free) bytes of the filesystem holding `path`.
+pub fn disk_usage(path: &std::path::Path) -> Option<(u64, u64)> {
+    disk(path)
 }
 
 #[cfg(unix)]

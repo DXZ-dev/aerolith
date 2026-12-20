@@ -12,6 +12,7 @@ mod bloat;
 mod control;
 mod doh;
 mod gateway;
+mod hardware;
 mod health;
 mod insight;
 mod netcheck;
@@ -31,6 +32,10 @@ struct Args {
     /// interface) as key=value lines and exit. Used by the installer.
     #[arg(long)]
     print_effective: bool,
+    /// Print what this machine is (CPUs, memory, disk, virtual or physical) and how AEROLITH will
+    /// size itself to it, then exit. Used by the installer.
+    #[arg(long)]
+    print_hardware: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -111,6 +116,11 @@ async fn main() -> Result<()> {
     };
     if args.check_config {
         println!("configuration OK");
+        return Ok(());
+    }
+    if args.print_hardware {
+        let (hw, t) = hardware::current(&base.storage.data_dir);
+        print!("{}", hardware::summary(hw, t));
         return Ok(());
     }
     if args.print_effective {
