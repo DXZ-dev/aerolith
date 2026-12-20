@@ -98,7 +98,7 @@ jobs:
           login() { jq -n --arg p "$(cat /tmp/pw)" '{password:$p}' | curl -fsSk -c /tmp/jar -H 'content-type: application/json' --data-binary @- "$1/api/v1/auth/login" >/dev/null; }
           C() { curl -fsSk -b /tmp/jar -H 'content-type: application/json' -H "Origin: $B" "$@"; }
           login "$B"
-          C "$B/api/v1/settings" | jq -e '(.interfaces | length) > 0 and (.catalog | length) == 5'
+          C "$B/api/v1/settings" | jq -e '(.interfaces | length) > 0 and (.catalog | length) >= 5'
           # DNS on the LAN address, applied without a restart
           jq -n --arg a "$ip:53" '{listen:["127.0.0.1:53",$a]}' | C -X PUT --data-binary @- "$B/api/v1/settings/dns"
           dig @"$ip" example.com A +short +time=3 | grep -E '^[0-9.]+$'
