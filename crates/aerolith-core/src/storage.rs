@@ -33,6 +33,12 @@ const MIGRATIONS: &[&str] = &[
         password_hash TEXT NOT NULL,
         updated_unix INTEGER NOT NULL
      );",
+    // 4: administrator sessions survive restarts and updates (only a SHA-256 of the token is stored)
+    "CREATE TABLE admin_sessions (
+        token_hash TEXT PRIMARY KEY,
+        created_unix INTEGER NOT NULL,
+        expires_unix INTEGER NOT NULL
+     );",
 ];
 
 #[derive(Clone)]
@@ -124,6 +130,34 @@ impl Storage {
                 None => None,
             })
         })
+    }
+}
+
+/// Administrator sessions (token hashes only).
+impl Storage {
+    pub fn session_put(&self, token_hash: &str, created_unix: i64, expires_unix: i64) -> Result<()> {
+        self.conn.lock().execute(
+            "INSERT INTO admin_sessions (token_hash, created_unix, expires_unix) VALUES (?1, ?2, ?3)
+             ON CONFLICT(token_hash) DO UPDATE SET expires_unix = excluded.expires_unix",
+            rusqlite::params![token_hash, created_unix, expires_unix],
+        )?;
+        Ok(())
+    }
+
+    pub fn session_delete(&self, token_hash: &str) -> Result<()> {
+        self.conn
+            .lock()
+            .execute("DELETE FROM admin_sessions WHERE token_hash = ?1", [token_hash])?;
+        Ok(())
+    }
+
+    /// Removes expired sessions and returns the rest as (hash, created, expires).
+    pub fn sessions_load(&self, now_unix: i64) -> Result<Vec<(String, i64, i64)>> {
+        let c = self.conn.lock();
+        c.execute("DELETE FROM admin_sessions WHERE expires_unix <= ?1", [now_unix])?;
+        let mut st = c.prepare("SELECT token_hash, created_unix, expires_unix FROM admin_sessions")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 }
 

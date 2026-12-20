@@ -49,10 +49,12 @@ listen = "127.0.0.1:8053"
 tls = "off"
 # Only clients from private networks (192.168.x, 10.x, 172.16-31.x, fd00::/8...) may connect.
 allow_public_clients = false
-# Login is required. Set the password with:
+# Login is required. The password is created in the browser on first use (setup code from the
+# installer); it can also be set with:
 #   sudo -u aerolith /opt/aerolith/bin/aerolithd --config /etc/aerolith/aerolith.toml set-admin-password
 require_auth = true
-session_hours = 12
+# A login stays valid for this many hours without use; every visit extends it (max 720 = 30 days).
+session_hours = 720
 
 [storage]
 data_dir = "/var/lib/aerolith"

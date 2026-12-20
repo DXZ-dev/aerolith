@@ -117,7 +117,7 @@ async fn query_tcp(addr: SocketAddr, req: &Message, wire: &[u8], deadline: Durat
 }
 
 impl Upstream {
-    fn new(cfg: UpstreamConfig) -> Self {
+    pub fn new(cfg: UpstreamConfig) -> Self {
         Self {
             cfg,
             health: Mutex::default(),

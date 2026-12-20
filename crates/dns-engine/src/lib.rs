@@ -1,4 +1,6 @@
 //! AEROLITH DNS engine: listeners, resolution pipeline (filter → cache → upstream) and failover.
+pub mod bench;
+pub mod clients;
 pub mod message;
 pub mod resolver;
 pub mod server;

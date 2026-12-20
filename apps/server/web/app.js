@@ -28,21 +28,10 @@ const NAV = [
   ["System", [["activity", "Activity log"], ["servers", "Server manager"], ["settings", "Settings"], ["updates", "Update center"]]],
 ];
 
-const PLANNED = {
-  devices: "Lists every device on your network (DHCP leases, ARP and IPv6 neighbours), with names you can edit and the profile applied to each.",
-  adaptive: "Recognises what each device is doing — several activities at once — and applies a matching profile, showing how confident each detection is.",
-  bandwidth: "Shapes traffic with CAKE / FQ-CoDel when this server sits in the traffic path (gateway or bridge). A DNS-only install cannot shape traffic.",
-  gaming: "Detects games and reports DNS resolution, latency, jitter and packet loss separately. DNS changes do not lower the ping of a running game.",
-  streaming: "Detects streaming sessions and reports their throughput and stability, with the confidence of each detection.",
-  downloads: "Detects large downloads and keeps them from crowding out interactive traffic when the link is congested.",
-  diagnostics: "Tests gateway, DNS, internet reachability, loss, jitter and MTU, and explains where a problem most likely is.",
-  routing: "Route diagnostics, gateway failover and optional WireGuard, with every change validated and reversible.",
-  servers: "Manages several AEROLITH servers from one place. Used mainly by the Windows desktop app.",
-  updates: "Checks GitHub Releases, shows release notes and installs verified updates. For now run: sudo /opt/aerolith/share/update.sh",
-};
+const PLANNED = {};
 
 const RTYPES = { 1: "A", 2: "NS", 5: "CNAME", 6: "SOA", 12: "PTR", 15: "MX", 16: "TXT", 28: "AAAA", 33: "SRV", 64: "SVCB", 65: "HTTPS" };
-const LIVE = new Set(["overview", "dns", "cache"]);
+const LIVE = new Set(["overview", "cache", "devices", "gaming", "streaming", "downloads", "adaptive", "bandwidth", "servers"]);
 const LIVE_MS = 5000;
 let timer = null;
 
@@ -52,6 +41,7 @@ function h(tag, attrs, ...kids) {
     if (v == null || v === false) continue;
     if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (k === "grow") el.style.flexGrow = String(v); // CSSOM: allowed by the CSP
+    else if (k === "pct") el.style.height = `${Math.max(0, Math.min(100, v))}%`;
     else el.setAttribute(k, v === true ? "" : v);
   }
   for (const k of kids.flat(Infinity)) if (k != null && k !== false) el.append(k instanceof Node ? k : String(k));
@@ -153,26 +143,66 @@ const SCREENS = {
   },
 
   async dns() {
-    const [ups, sys] = await Promise.all([api("/dns/upstreams"), api("/system")]);
+    const [rv, sys] = await Promise.all([api("/dns/resolvers"), api("/system")]);
+    const ups = rv.upstreams;
     const pref = preferred(ups);
+    const out = h("div", { "aria-live": "polite" });
+    const msg = h("p", { role: "status" });
+    const save = async (list, note) => {
+      try { await api("/settings/upstreams", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ upstreams: list.map((u) => ({ name: u.name, address: u.address })) }) }); msg.className = "ok-text"; msg.textContent = note; setTimeout(() => render(true), 900); }
+      catch (e) { msg.className = "err"; msg.textContent = e.message; }
+    };
+    const showBench = (b) => {
+      if (!b) { out.replaceChildren(h("p", { class: "empty" }, "No benchmark yet. Run one to compare resolvers from this server's connection.")); return; }
+      const cur = new Set(b.current);
+      out.replaceChildren(
+        h("p", { class: "note" }, `Measured ${ago(b.ran_unix)} with ${b.names_tested.length * 2} real lookups per resolver (${b.names_tested.slice(0, 4).join(", ")}…).`),
+        h("div", { class: "table-wrap" }, h("table", {},
+          h("thead", {}, h("tr", {}, h("th", {}, "Resolver"), h("th", {}, "Address"), h("th", { class: "r" }, "Median"), h("th", { class: "r" }, "Jitter"), h("th", { class: "r" }, "Success"), h("th", {}))),
+          h("tbody", {}, b.results.map((r, i) => h("tr", { class: i === 0 && r.score != null ? "active" : null },
+            h("td", {}, r.name, i === 0 && r.score != null ? h("span", { class: "tag cy gap" }, "Fastest") : null),
+            h("td", { class: "num" }, r.address),
+            h("td", { class: "r" + (i === 0 ? " cy" : "") }, r.median_ms == null ? "—" : r.median_ms.toFixed(1) + " ms"),
+            h("td", { class: "r" }, r.jitter_ms == null ? "—" : r.jitter_ms.toFixed(1) + " ms"),
+            h("td", { class: "r" + (r.success_rate < 0.9 ? " bad-text" : "") }, (r.success_rate * 100).toFixed(0) + "%"),
+            h("td", { class: "r actions" }, cur.has(r.address)
+              ? (ups[0] && ups[0].address === r.address ? h("span", { class: "tag ok" }, "In use · first") : h("button", { class: "quiet small-btn", type: "button", onclick: () => { const rest = ups.filter((u) => u.address !== r.address); const me = ups.find((u) => u.address === r.address); save([me, ...rest], `${r.name} is now tried first.`); } }, "Use first"))
+              : r.score != null ? h("button", { class: "quiet small-btn", type: "button", onclick: () => save([...ups, { name: r.name, address: r.address }], `${r.name} added.`) }, "Add") : null)))))));
+    };
+    showBench(rv.last_benchmark);
+    const run = h("button", { type: "button", onclick: async () => {
+      run.disabled = true; out.replaceChildren(h("p", {}, "Testing resolvers… (about 10 seconds)"));
+      try { showBench(await post("/dns/benchmark", { catalog: true })); } catch (e) { out.replaceChildren(h("p", { class: "err" }, e.message)); }
+      run.disabled = false;
+    } }, "Run benchmark");
+    const auto = h("input", { type: "checkbox", checked: rv.auto_select || null, onchange: async (ev) => {
+      try { await api("/settings/auto-select", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: ev.target.checked }) }); msg.className = "ok-text"; msg.textContent = ev.target.checked ? "Automatic selection is on." : "Automatic selection is off."; }
+      catch (e) { msg.className = "err"; msg.textContent = e.message; }
+    } });
+    const move = (i, d) => { const l = ups.slice(); const [x] = l.splice(i, 1); l.splice(i + d, 0, x); save(l, "Order saved."); };
     return [
-      head("DNS Intelligence", "Upstream resolvers in order of preference, with response times measured on the queries this server forwarded.", protectionPill(sys, ups)),
+      head("DNS Intelligence", "Upstream resolvers answer the questions AEROLITH cannot answer from its cache. They are tried in order; the next takes over automatically when one stops answering.", protectionPill(sys, ups)),
       h("div", { class: "grid g11" },
         card("Preferred resolver", pref ? pref.name : "No healthy resolver",
-          h("div", { class: "stat cy" }, pref && pref.avg_latency_ms != null ? [pref.avg_latency_ms.toFixed(1), h("small", {}, "ms average")] : na()),
-          h("p", { class: "note" }, "Chosen by configuration order; the next resolver takes over automatically when it stops answering.")),
+          h("div", { class: "stat cy" }, pref && pref.avg_latency_ms != null ? [pref.avg_latency_ms.toFixed(1), h("small", {}, "ms average on real queries")] : na()),
+          h("label", { class: "opt section-gap" }, auto, h("span", {}, h("b", {}, "Choose the fastest automatically"), h("small", {}, "Every 6 hours the resolvers are measured; the fastest moves first only when it is more than 20% faster, so the order does not flap.")))),
         card("DNS engine status", "Plain DNS over UDP and TCP",
           kv([["Failover", `after ${sys.failure_threshold} consecutive failure${sys.failure_threshold === 1 ? "" : "s"}`], ["Recovery check", `every ${sys.recovery_secs} s`],
-            ["Upstream timeout", `${sys.upstream_timeout_ms} ms`], ["Encrypted transport", h("span", { class: "tag" }, "Not available yet")]]))),
-      h("div", { class: "section" }, card("Resolvers", "Live comparison",
+            ["Upstream timeout", `${sys.upstream_timeout_ms} ms`], ["Encrypted transport (DoH/DoT)", h("span", { class: "tag" }, "Not available yet")]]))),
+      h("div", { class: "section" }, card("Resolvers in use", "Order of preference",
         h("div", { class: "table-wrap" }, h("table", {},
-          h("thead", {}, h("tr", {}, h("th", {}, "Resolver"), h("th", {}, "Address"), h("th", {}, "Protocol"), h("th", { class: "r" }, "Avg. response"), h("th", { class: "r" }, "Queries"), h("th", { class: "r" }, "Failures"), h("th", {}, "State"))),
-          h("tbody", {}, ups.map((u) => h("tr", { class: u === pref ? "active" : null },
-            h("td", {}, u.name), h("td", { class: "num" }, u.address), h("td", {}, String(u.protocol).toUpperCase()),
+          h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Resolver"), h("th", {}, "Address"), h("th", { class: "r" }, "Avg. response"), h("th", { class: "r" }, "Queries"), h("th", { class: "r" }, "Failures"), h("th", {}, "State"), h("th", {}))),
+          h("tbody", {}, ups.map((u, i) => h("tr", { class: u === pref ? "active" : null },
+            h("td", {}, String(i + 1)), h("td", {}, u.name), h("td", { class: "num" }, u.address),
             h("td", { class: "r " + (u === pref ? "cy" : "") }, u.avg_latency_ms == null ? na("—") : u.avg_latency_ms.toFixed(1) + " ms"),
             h("td", { class: "r" }, fmt(u.queries)), h("td", { class: "r" }, fmt(u.failures)),
-            h("td", {}, u === pref ? h("span", { class: "tag cy" }, "Active") : u.healthy ? h("span", { class: "tag ok" }, "Standby") : h("span", { class: "tag bad" }, `Down (${u.consecutive_failures})`))))))),
-        h("p", { class: "note" }, "Benchmarking with test queries, automatic selection by latency and stability, and DNS over HTTPS / TLS are not available yet."))),
+            h("td", {}, u === pref ? h("span", { class: "tag cy" }, "Active") : u.healthy ? h("span", { class: "tag ok" }, "Standby") : h("span", { class: "tag bad" }, `Down (${u.consecutive_failures})`)),
+            h("td", { class: "r actions" },
+              i > 0 ? h("button", { class: "quiet small-btn", type: "button", "aria-label": "Move up", onclick: () => move(i, -1) }, "↑") : null,
+              i < ups.length - 1 ? h("button", { class: "quiet small-btn", type: "button", "aria-label": "Move down", onclick: () => move(i, 1) }, "↓") : null,
+              ups.length > 1 ? h("button", { class: "quiet small-btn danger", type: "button", onclick: () => confirm(`Remove ${u.name}?`) && save(ups.filter((x) => x !== u), `${u.name} removed.`) }, "Remove") : null)))))), msg)),
+      h("div", { class: "section" }, card("Benchmark", "Compare resolvers from this connection", h("div", { class: "btn-row" }, run), out,
+        h("p", { class: "note" }, "Response time here is DNS resolution only — it does not change the ping of games or calls."))),
     ];
   },
 
@@ -267,6 +297,160 @@ const SCREENS = {
           ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Type"), h("th", { class: "r" }, "Hits"), h("th", { class: "r" }, "Misses"))),
               h("tbody", {}, types.map(([t, v]) => h("tr", {}, h("td", {}, RTYPES[t] || "TYPE" + t), h("td", { class: "r" }, fmt(v.hits)), h("td", { class: "r" }, fmt(v.misses)))))))
           : h("p", { class: "empty" }, "No lookups yet."))),
+    ];
+  },
+
+  async devices() {
+    const d = await api("/devices");
+    const msg = h("p", { role: "status" });
+    const rename = async (dev) => {
+      const name = prompt(`Name for ${dev.ip}${dev.mac ? " (" + dev.mac + ")" : ""}`, dev.name_source === "you" ? dev.name : "");
+      if (name === null) return;
+      try { await api("/devices/name", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: dev.key, name }) }); render(true); }
+      catch (e) { msg.className = "err"; msg.textContent = e.message; }
+    };
+    const using = d.devices.filter((x) => x.uses_aerolith).length;
+    return [
+      head("Devices & profiles", "Devices this server can see on the network (ARP neighbours) and every client that sent it DNS queries. Names come from you, or from your router when it knows them."),
+      h("div", { class: "grid g3" },
+        statCard("Devices seen", fmt(d.devices.length), [h("span", {}, "on the network now or recently")]),
+        statCard("Using AEROLITH", fmt(using), [h("span", {}, "sent DNS queries since start")], "cy"),
+        statCard("Router", d.router || "—", [h("span", {}, "default gateway")])),
+      h("div", { class: "section" }, card(null, null,
+        d.devices.length ? h("div", { class: "table-wrap" }, h("table", {},
+          h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Address"), h("th", { class: "r" }, "Queries"), h("th", { class: "r" }, "Blocked"), h("th", {}, "Last query"), h("th", {}, "Detected activity"), h("th", {}))),
+          h("tbody", {}, d.devices.map((x) => h("tr", {},
+            h("td", {}, h("b", {}, x.name || (x.is_router ? "Router" : "Unnamed device")), h("div", { class: "small" }, x.name_source === "router" ? "name from router" : x.name_source === "you" ? "named by you" : x.randomized_mac ? "private (randomised) Wi-Fi address" : "")),
+            h("td", { class: "num" }, String(x.ip), x.mac ? h("div", { class: "small" }, x.mac) : null),
+            h("td", { class: "r" }, x.queries == null ? "—" : fmt(x.queries)),
+            h("td", { class: "r cy" }, x.blocked == null ? "—" : fmt(x.blocked)),
+            h("td", {}, x.last_seen_unix ? ago(x.last_seen_unix) : h("span", { class: "small" }, "does not use AEROLITH")),
+            h("td", {}, x.services.slice(0, 3).map((v) => h("span", { class: "tag gap " + (d.now_unix - v.last_seen_unix < 600 ? "cy" : "") }, v.service))),
+            h("td", { class: "r" }, h("button", { class: "quiet small-btn", type: "button", onclick: () => rename(x) }, "Rename")))))))
+          : h("p", { class: "empty" }, "No devices seen yet. Devices appear when they talk to this server or send it DNS queries."), msg,
+        h("p", { class: "note" }, "Counters reset when the service restarts. Only counts are kept — never a list of visited sites. IPv6-only neighbours are not listed yet."))),
+    ];
+  },
+
+  gaming() { return activityScreen("gaming", "Gaming", "Games, launchers and voice chat detected from DNS lookups."); },
+  streaming() { return activityScreen("streaming", "Streaming", "Video and music streaming services detected from DNS lookups.", ["streaming", "video"]); },
+  downloads() { return activityScreen("downloads", "Downloads", "System updates and game downloads detected from DNS lookups."); },
+
+  async adaptive() {
+    const d = await api("/devices");
+    const now = d.now_unix;
+    const rows = d.devices.filter((x) => x.services.length).map((x) => {
+      const active = x.services.filter((v) => now - v.last_seen_unix < 600);
+      const cats = [...new Set(active.map((v) => v.category))];
+      return { x, active, cats };
+    });
+    const label = { gaming: "Gaming", streaming: "Streaming", video: "Video", downloads: "Downloading", social: "Social" };
+    return [
+      head("Adaptive network", "What each device is doing right now, recognised from the services it looks up. A device can do several things at once."),
+      card("Now", "Activity per device (last 10 minutes)",
+        rows.some((r) => r.active.length) ? h("div", { class: "table-wrap" }, h("table", {},
+          h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Activities"), h("th", {}, "Services"), h("th", {}, "Confidence"))),
+          h("tbody", {}, rows.filter((r) => r.active.length).map(({ x, active, cats }) => {
+            const n = active.reduce((a, v) => a + v.lookups, 0);
+            return h("tr", {}, h("td", {}, h("b", {}, x.name || String(x.ip))),
+              h("td", {}, cats.map((c) => h("span", { class: "tag cy gap" }, label[c] || c))),
+              h("td", {}, active.map((v) => v.service).join(", ")),
+              h("td", {}, n >= 20 ? "High" : n >= 5 ? "Medium" : "Low", h("div", { class: "small" }, `${fmt(n)} lookups`)));
+          }))))
+          : h("p", { class: "empty" }, "No recognised activity in the last 10 minutes.")),
+      h("div", { class: "section" }, card("What AEROLITH does with this", null,
+        h("ul", { class: "checks" },
+          check(true, "Detection", "Activities are recognised from DNS lookups, per device, in real time."),
+          check(null, "Automatic profiles (traffic priority)", "Needs AEROLITH in the traffic path (gateway or bridge mode) to shape traffic. Not available in a DNS-only installation."),
+          check(null, "Ping and jitter of games", "DNS cannot change them; measuring them needs the traffic path as well.")))),
+    ];
+  },
+
+  async bandwidth() {
+    const t = await api("/traffic");
+    if (!t.interfaces.length) return [head("Bandwidth", "No network interface statistics are available on this system.")];
+    return [
+      head("Bandwidth", `Real traffic through this server's network interfaces, sampled every ${t.interval_secs} s (last 10 minutes).`),
+      ...t.interfaces.map((i) => {
+        const last = i.samples[i.samples.length - 1];
+        const max = Math.max(1, ...i.samples.map((x) => Math.max(x.rx_bps, x.tx_bps)));
+        return h("div", { class: "section" }, card(i.name, null,
+          h("div", { class: "rates" },
+            h("div", {}, h("span", { class: "stat cy" }, last ? rate(last.rx_bps) : "—"), h("div", { class: "small" }, "↓ download (received)")),
+            h("div", {}, h("span", { class: "stat gr" }, last ? rate(last.tx_bps) : "—"), h("div", { class: "small" }, "↑ upload (sent)"))),
+          bars(i.samples, max),
+          h("p", { class: "note" }, `Total since boot: ${bytes(i.rx_total)} received, ${bytes(i.tx_total)} sent.`)));
+      }),
+      h("p", { class: "note" }, "This is the server's own traffic. Shaping other devices' bandwidth needs AEROLITH in the traffic path (gateway mode), which is not available yet."),
+    ];
+  },
+
+  async diagnostics() {
+    const out = h("div", { "aria-live": "polite" });
+    const show = (r) => out.replaceChildren(
+      h("p", { class: r.checks.some((c) => c.status === "fail") ? "err" : "ok-text" }, r.summary),
+      h("ul", { class: "checks section-gap" }, r.checks.map((c) => h("li", {},
+        h("i", { class: c.status === "ok" ? "ok" : c.status === "fail" ? "bad" : "", "aria-hidden": "true" }, c.status === "ok" ? "✓" : c.status === "fail" ? "!" : c.status === "skip" ? "–" : "?"),
+        h("div", {}, h("b", {}, c.name, c.ms != null ? h("span", { class: "tag gap" }, c.ms.toFixed(1) + " ms") : null), h("span", {}, c.detail))))),
+      h("p", { class: "note" }, r.note));
+    const run = h("button", { type: "button", onclick: async () => {
+      run.disabled = true; out.replaceChildren(h("p", {}, "Testing router, internet, DNS and HTTPS…"));
+      try { show(await post("/diagnostics")); } catch (e) { out.replaceChildren(h("p", { class: "err" }, e.message)); }
+      run.disabled = false;
+    } }, "Run diagnostics");
+    setTimeout(() => run.click(), 0);
+    return [head("Diagnostics", "Tests each layer from this server outwards and explains where a problem most likely is.", run), card(null, null, out)];
+  },
+
+  async routing() {
+    const r = await api("/routing");
+    return [
+      head("Smart routing", "How this server reaches the network, as configured in its operating system."),
+      h("div", { class: "grid g11" },
+        card("Default gateway", r.gateway ? r.gateway.address : "None", h("p", { class: "note" }, r.gateway ? `Through interface ${r.gateway.interface}.` : "This server has no default route.")),
+        card("Interfaces", null, kv(r.interfaces.map((i) => [i.name, String(i.ip)])))),
+      h("div", { class: "section" }, card("Routing table (IPv4)", null, r.routes.length
+        ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Destination"), h("th", {}, "Gateway"), h("th", {}, "Interface"), h("th", { class: "r" }, "Metric"))),
+            h("tbody", {}, r.routes.map((x) => h("tr", {}, h("td", { class: "num" }, x.destination), h("td", { class: "num" }, x.gateway || "direct"), h("td", {}, x.interface), h("td", { class: "r" }, String(x.metric)))))))
+        : h("p", { class: "empty" }, "No routing table available on this system."))),
+      h("div", { class: "section" }, card("Automatic failover", null, h("ul", { class: "checks" },
+        check(true, "DNS failover", "If a resolver stops answering, the next one is used within one query; see DNS Intelligence."),
+        check(null, "Gateway failover and WireGuard", "Changing routes needs AEROLITH in gateway mode. Not available yet.")))),
+    ];
+  },
+
+  async servers() {
+    const s = await api("/server");
+    const memUsed = s.memory_total && s.memory_available != null ? s.memory_total - s.memory_available : null;
+    return [
+      head("Server manager", "Health of this AEROLITH server. Managing several servers from one place is part of the Windows app."),
+      h("div", { class: "grid g4" },
+        statCard("CPU load", s.load.length ? s.load[0].toFixed(2) : na("n/a"), [h("span", {}, "1-minute average"), h("b", {}, s.cpus ? `${s.cpus} CPU${s.cpus === 1 ? "" : "s"}` : "")]),
+        statCard("Memory used", memUsed != null ? bytes(memUsed) : na("n/a"), [h("span", {}, "of"), h("b", {}, s.memory_total ? bytes(s.memory_total) : "—")], "cy"),
+        statCard("AEROLITH memory", s.service_memory ? bytes(s.service_memory) : na("n/a"), [h("span", {}, "this service")]),
+        statCard("Disk free", s.disk_free != null ? bytes(s.disk_free) : na("n/a"), [h("span", {}, "of"), h("b", {}, s.disk_total ? bytes(s.disk_total) : "—")])),
+      h("div", { class: "section" }, card("System", null, kv([
+        ["Operating system", s.os || "—"], ["Kernel", s.kernel || "—"], ["AEROLITH version", s.version],
+        ["Service running for", duration(s.service_uptime_secs)], ["System up for", s.system_uptime_secs != null ? duration(s.system_uptime_secs) : "—"],
+        ["Load (1 / 5 / 15 min)", s.load.length ? s.load.map((x) => x.toFixed(2)).join(" / ") : "—"], ["Data folder", String(s.data_dir)]]))),
+    ];
+  },
+
+  async updates() {
+    const u = await api("/updates");
+    const cmd = "sudo /opt/aerolith/share/update.sh";
+    const body = !u.configured ? [h("p", {}, "Update checks are not configured ([updates] github_owner / github_repo).")]
+      : u.error ? [h("p", { class: "err" }, u.error)]
+      : u.latest == null ? [h("p", {}, u.message), h("p", { class: "note" }, `Repository: ${u.repository}`)]
+      : [h("div", { class: "stat " + (u.newer ? "cy" : "gr") }, u.newer ? `Version ${u.latest} is available` : "AEROLITH is up to date"),
+        h("p", { class: "note" }, `Latest release ${u.latest}${u.published ? ", published " + new Date(u.published).toLocaleDateString() : ""}.`),
+        u.newer ? [h("p", {}, "Install it on the server with:"), h("pre", { class: "code" }, cmd),
+          h("p", { class: "note" }, "The updater verifies the download's SHA-256, keeps a backup and rolls back automatically if the new version does not start.")] : null,
+        u.notes ? h("details", { class: "section-gap" }, h("summary", {}, "Release notes"), h("pre", { class: "code notes" }, u.notes)) : null];
+    return [
+      head("Update center", `This server runs AEROLITH ${u.current}.`),
+      card("Latest version", null, ...body.flat()),
+      h("p", { class: "note" }, "Installing from the browser is not available: the service runs without administrator rights by design."),
     ];
   },
 
@@ -380,6 +564,37 @@ function listPicker(st, onAdded, preselect, label) {
     h("form", { class: "inline", onsubmit: addUrl }, url, name, h("button", { type: "submit", class: "quiet" }, "Add")),
     h("p", { class: "note" }, "Accepted formats: hosts files, plain domain lists and AdGuard DNS syntax (||example.com^). Only https:// addresses."),
     msg);
+}
+
+const bytes = (n) => { if (n == null) return "—"; const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; let v = Number(n); while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; } return `${v.toFixed(v >= 100 || i === 0 ? 0 : 1)} ${u[i]}`; };
+const rate = (bps) => { const b = bps * 8; return b >= 1e9 ? (b / 1e9).toFixed(2) + " Gbps" : b >= 1e6 ? (b / 1e6).toFixed(1) + " Mbps" : b >= 1e3 ? (b / 1e3).toFixed(0) + " kbps" : b.toFixed(0) + " bps"; };
+function bars(samples, max) {
+  return h("div", { class: "bars", role: "img", "aria-label": "Traffic over the last minutes" },
+    samples.map((x) => h("div", { class: "bar" }, h("span", { class: "rx", pct: (x.rx_bps / max) * 100, title: `↓ ${rate(x.rx_bps)}` }), h("span", { class: "tx", pct: (x.tx_bps / max) * 100, title: `↑ ${rate(x.tx_bps)}` }))));
+}
+
+async function activityScreen(id, title, sub, cats) {
+  cats = cats || [id];
+  const d = await api("/devices");
+  const now = d.now_unix;
+  const rows = [];
+  for (const x of d.devices) for (const v of x.services) if (cats.includes(v.category)) rows.push({ x, v });
+  rows.sort((a, b) => b.v.last_seen_unix - a.v.last_seen_unix);
+  const activeNow = rows.filter((r) => now - r.v.last_seen_unix < 600);
+  const services = [...new Set(rows.map((r) => r.v.service))];
+  return [
+    head(title, sub),
+    h("div", { class: "grid g3" },
+      statCard("Active now", fmt(new Set(activeNow.map((r) => String(r.x.ip))).size), [h("span", {}, "devices, last 10 minutes")], "cy"),
+      statCard("Services seen", fmt(services.length), [h("span", {}, "since the service started")]),
+      statCard("Lookups", fmt(rows.reduce((a, r) => a + r.v.lookups, 0)), [h("span", {}, "for these services")])),
+    h("div", { class: "section" }, card("By device", null, rows.length
+      ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Service"), h("th", { class: "r" }, "Lookups"), h("th", {}, "Last seen"), h("th", {}, "State"))),
+          h("tbody", {}, rows.map(({ x, v }) => h("tr", {}, h("td", {}, h("b", {}, x.name || String(x.ip))), h("td", {}, v.service), h("td", { class: "r" }, fmt(v.lookups)), h("td", {}, ago(v.last_seen_unix)),
+            h("td", {}, now - v.last_seen_unix < 600 ? h("span", { class: "tag cy" }, "Active") : h("span", { class: "tag" }, "Idle")))))))
+      : h("p", { class: "empty" }, "Nothing detected yet. Devices must use AEROLITH as their DNS server to be recognised."))),
+    h("p", { class: "note" }, "Recognised from DNS lookups: AEROLITH sees which services a device contacts, not how much data it moves. Latency, jitter and packet loss of games need AEROLITH in the traffic path (gateway mode), not available yet."),
+  ];
 }
 
 function check(state, title, detail) {

@@ -3,6 +3,26 @@ Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-19
+### Added
+- Persistent administrator sessions: stored hashed (SHA-256) in the database, they survive restarts
+  and updates and renew with use; default `session_hours` is now 720 (30 days, sliding).
+- DNS Intelligence: resolver benchmark (real lookups of popular names; median, jitter, success),
+  add/remove/re-order upstream resolvers from the web interface, optional automatic selection of
+  the fastest resolver every 6 hours with 20 % hysteresis. All changes are journaled.
+- Devices & profiles: ARP neighbours plus every DNS client, names from the router (reverse DNS) or
+  set by the administrator, per-device query and block counters.
+- Gaming, Streaming, Downloads and Adaptive network: per-device service detection from DNS lookups
+  (about 100 known services). Only counters are kept in memory; no browsing history is stored.
+- Bandwidth: real traffic of the server's interfaces, sampled every 5 s.
+- Diagnostics: router, internet (IPv4/IPv6), each resolver, resolution through AEROLITH and HTTPS,
+  with a plain-language summary of where a problem is.
+- Smart routing (routing table, gateway), Server manager (CPU, memory, disk, uptime) and
+  Update center (latest GitHub release, release notes, update command).
+### Not available yet (labelled in the interface)
+- Traffic shaping, priority profiles, game ping/jitter and gateway failover: they need AEROLITH in
+  the traffic path (gateway mode).
+
 ## [0.1.3] - 2026-12-19
 ### Added
 - Settings from the web interface, stored in `data_dir/settings.toml` on top of the configuration

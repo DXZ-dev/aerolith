@@ -56,7 +56,8 @@ pub struct Resolver {
     filter: RwLock<Arc<Filter>>,
     filter_enabled: bool,
     cache: Option<DnsCache<QueryKey, Cached>>,
-    upstreams: UpstreamPool,
+    upstreams: RwLock<Arc<UpstreamPool>>,
+    clients: crate::clients::Clients,
     block_mode: BlockMode,
     block_ttl: u32,
     counters: Counters,
@@ -78,7 +79,8 @@ impl Resolver {
             filter: RwLock::new(Arc::new(filter)),
             filter_enabled: cfg.filter.enabled,
             cache: cfg.cache.enabled.then(|| DnsCache::from_config(&cfg.cache)),
-            upstreams: UpstreamPool::new(&cfg.dns),
+            upstreams: RwLock::new(Arc::new(UpstreamPool::new(&cfg.dns))),
+            clients: Default::default(),
             block_mode: cfg.dns.block_mode,
             block_ttl: cfg.dns.block_ttl,
             counters: Counters::default(),
@@ -88,6 +90,30 @@ impl Resolver {
     /// Atomically replace the active filter (e.g. after a validated list update).
     pub fn swap_filter(&self, f: Filter) {
         *self.filter.write() = Arc::new(f);
+    }
+
+    /// Replace the upstream resolvers (their health and counters start fresh).
+    pub fn swap_upstreams(&self, p: UpstreamPool) {
+        *self.upstreams.write() = Arc::new(p);
+    }
+
+    pub fn clients(&self) -> &crate::clients::Clients {
+        &self.clients
+    }
+
+    /// Like [`Self::handle_bytes`], also counting the query for `client` (see [`crate::clients`]).
+    pub async fn handle_bytes_from(&self, wire: &[u8], client: std::net::IpAddr) -> Option<(Message, Outcome)> {
+        let r = self.handle_bytes(wire).await;
+        if let Some((resp, outcome)) = &r {
+            if !matches!(outcome, Outcome::Rejected) {
+                if let Some(q) = resp.queries().first() {
+                    let name = q.name().to_ascii().trim_end_matches('.').to_ascii_lowercase();
+                    self.clients
+                        .record(client, &name, *outcome == Outcome::Blocked, aerolith_core::journal::now_unix());
+                }
+            }
+        }
+        r
     }
 
     pub fn filter(&self) -> Arc<Filter> {
@@ -157,7 +183,8 @@ impl Resolver {
         let mut up = req.clone();
         up.set_id(rand::random());
         up.set_recursion_desired(true);
-        match self.upstreams.resolve(&up).await {
+        let pool = self.upstreams.read().clone();
+        match pool.resolve(&up).await {
             Ok((mut resp, _)) => {
                 self.counters.forwarded.fetch_add(1, Ordering::Relaxed);
                 if let (Some(cache), Some(ttl)) = (&self.cache, cacheable_ttl(&resp)) {
@@ -183,7 +210,7 @@ impl Resolver {
             cache_hits: c.cache_hits.load(Ordering::Relaxed),
             forwarded: c.forwarded.load(Ordering::Relaxed),
             upstream_failures: c.upstream_failures.load(Ordering::Relaxed),
-            failovers: self.upstreams.failovers(),
+            failovers: self.upstreams.read().failovers(),
             malformed: c.malformed.load(Ordering::Relaxed),
         }
     }
@@ -198,7 +225,7 @@ impl Resolver {
         }
     }
 
-    pub fn upstreams(&self) -> &UpstreamPool {
-        &self.upstreams
+    pub fn upstreams(&self) -> Arc<UpstreamPool> {
+        self.upstreams.read().clone()
     }
 }

@@ -284,6 +284,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sessions_survive_a_restart() {
+        let storage = Storage::open_in_memory().unwrap();
+        storage.set_admin_hash(&auth::hash_password("long enough pw").unwrap(), 0).unwrap();
+        let build = |st: &Storage| {
+            let mut fb = filter_engine::FilterBuilder::new();
+            fb.add_list("L", "0.0.0.0 ads.test\n");
+            let r = Arc::new(Resolver::new(&Config::default(), fb.build()));
+            let a = Arc::new(auth::Auth::new(true, 1, false).with_storage(st.clone()));
+            router(AppState {
+                resolver: r,
+                storage: st.clone(),
+                started: Instant::now(),
+                auth: a,
+                info: Arc::new(parking_lot::RwLock::new(json!({}))),
+            })
+        };
+        let app = build(&storage);
+        let (st, h, _) = send(&app, login_req("long enough pw")).await;
+        assert_eq!(st, StatusCode::OK);
+        let cookie = h
+            .get(axum::http::header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        // A new process (same database) accepts the same cookie.
+        let app2 = build(&storage);
+        let req = Request::builder()
+            .uri("/api/v1/dns/stats")
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(send(&app2, req).await.0, StatusCode::OK);
+        // Logging out ends it everywhere.
+        let out = Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/logout")
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .unwrap();
+        send(&app2, out).await;
+        let app3 = build(&storage);
+        let req = Request::builder()
+            .uri("/api/v1/dns/stats")
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(send(&app3, req).await.0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
     async fn login_is_throttled() {
         let (app, storage) = app_with(true);
         storage

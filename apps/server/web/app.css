@@ -165,6 +165,15 @@ td.actions { white-space: nowrap; }
 button.small-btn { padding: 6px 10px; font-size: 12.5px; margin-left: 6px; }
 button.danger { color: var(--red); border-color: rgba(248, 113, 113, .35); }
 .gate.wide .card { width: min(620px, 100%); }
+.tag.gap { margin-left: 6px; }
+td .tag.gap:first-child { margin-left: 0; }
+.rates { display: flex; gap: 40px; flex-wrap: wrap; margin-bottom: 14px; }
+.bars { display: flex; align-items: flex-end; gap: 2px; height: 140px; padding-top: 6px; border-bottom: 1px solid var(--line); }
+.bar { flex: 1; height: 100%; display: flex; align-items: flex-end; gap: 1px; min-width: 2px; }
+.bar span { flex: 1; min-height: 1px; border-radius: 2px 2px 0 0; }
+.bar .rx { background: var(--cyan); } .bar .tx { background: var(--green); opacity: .75; }
+details summary { cursor: pointer; color: var(--cyan); }
+pre.notes { white-space: pre-wrap; max-height: 360px; overflow: auto; }
 .planned .card { max-width: 720px; }
 
 @media (max-width: 1100px) { .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .g21 { grid-template-columns: 1fr; } }

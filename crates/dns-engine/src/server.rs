@@ -69,7 +69,7 @@ async fn serve_udp(sock: Arc<UdpSocket>, resolver: Arc<Resolver>) {
         let (sock, resolver) = (sock.clone(), resolver.clone());
         tokio::spawn(async move {
             let payload = Message::from_vec(&wire).map(|m| client_payload(&m)).unwrap_or(512);
-            if let Some((resp, _)) = resolver.handle_bytes(&wire).await {
+            if let Some((resp, _)) = resolver.handle_bytes_from(&wire, peer.ip()).await {
                 if let Some(out) = encode_udp(&resp, payload) {
                     let _ = sock.send_to(&out, peer).await;
                 }
@@ -80,20 +80,20 @@ async fn serve_udp(sock: Arc<UdpSocket>, resolver: Arc<Resolver>) {
 
 async fn serve_tcp(listener: TcpListener, resolver: Arc<Resolver>, limit: Arc<tokio::sync::Semaphore>) {
     loop {
-        let Ok((stream, _)) = listener.accept().await else { continue };
+        let Ok((stream, peer)) = listener.accept().await else { continue };
         let Ok(permit) = limit.clone().try_acquire_owned() else {
             drop(stream); // over the connection limit
             continue;
         };
         let resolver = resolver.clone();
         tokio::spawn(async move {
-            let _ = tcp_conn(stream, resolver).await;
+            let _ = tcp_conn(stream, resolver, peer.ip()).await;
             drop(permit);
         });
     }
 }
 
-async fn tcp_conn(mut s: TcpStream, resolver: Arc<Resolver>) -> std::io::Result<()> {
+async fn tcp_conn(mut s: TcpStream, resolver: Arc<Resolver>, peer: std::net::IpAddr) -> std::io::Result<()> {
     loop {
         let mut lb = [0u8; 2];
         match tokio::time::timeout(TCP_IDLE, s.read_exact(&mut lb)).await {
@@ -105,7 +105,7 @@ async fn tcp_conn(mut s: TcpStream, resolver: Arc<Resolver>) -> std::io::Result<
         tokio::time::timeout(TCP_IDLE, s.read_exact(&mut body))
             .await
             .map_err(|_| std::io::ErrorKind::TimedOut)??;
-        let Some((resp, _)) = resolver.handle_bytes(&body).await else {
+        let Some((resp, _)) = resolver.handle_bytes_from(&body, peer).await else {
             return Ok(());
         };
         let Ok(out) = resp.to_vec() else { return Ok(()) };

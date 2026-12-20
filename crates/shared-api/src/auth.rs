@@ -69,8 +69,18 @@ fn verify_password(password: &str, phc: &str) -> bool {
 
 struct Session {
     created_unix: i64,
-    expires: Instant,
+    expires_unix: i64,
 }
+
+/// Sessions are keyed by a SHA-256 of the token so neither memory dumps of the map nor the
+/// database contain usable tokens.
+fn token_hash(token: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Browsers cap cookie lifetime at 400 days; the server-side expiry is what counts.
+const COOKIE_MAX_AGE: u64 = 400 * 24 * 3600;
 
 pub struct Auth {
     required: bool,
@@ -80,6 +90,7 @@ pub struct Auth {
     sessions: Mutex<HashMap<String, Session>>,
     failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
     setup: Mutex<Option<SetupCode>>,
+    storage: Option<aerolith_core::storage::Storage>,
 }
 
 struct SetupCode {
@@ -96,7 +107,29 @@ impl Auth {
             sessions: Mutex::default(),
             failures: Mutex::default(),
             setup: Mutex::default(),
+            storage: None,
         }
+    }
+
+    /// Keep sessions in the database so they survive restarts and updates.
+    pub fn with_storage(mut self, storage: aerolith_core::storage::Storage) -> Self {
+        match storage.sessions_load(now_unix()) {
+            Ok(rows) => {
+                let mut m = self.sessions.lock();
+                for (h, created_unix, expires_unix) in rows {
+                    m.insert(
+                        h,
+                        Session {
+                            created_unix,
+                            expires_unix,
+                        },
+                    );
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "could not load saved sessions"),
+        }
+        self.storage = Some(storage);
+        self
     }
 
     /// Open first-run setup with `code` (and the file it was written to, deleted once used).
@@ -114,24 +147,50 @@ impl Auth {
 
     fn new_session(&self) -> String {
         let token: String = rand::random::<[u8; 32]>().iter().map(|b| format!("{b:02x}")).collect();
+        let now = now_unix();
+        let sess = Session {
+            created_unix: now,
+            expires_unix: now + self.ttl.as_secs() as i64,
+        };
+        let h = token_hash(&token);
+        if let Some(st) = &self.storage {
+            if let Err(e) = st.session_put(&h, sess.created_unix, sess.expires_unix) {
+                tracing::warn!(error = %e, "could not save session");
+            }
+        }
         let mut s = self.sessions.lock();
-        let now = Instant::now();
-        s.retain(|_, v| v.expires > now);
-        s.insert(
-            token.clone(),
-            Session {
-                created_unix: now_unix(),
-                expires: now + self.ttl,
-            },
-        );
+        s.retain(|_, v| v.expires_unix > now);
+        s.insert(h, sess);
         token
     }
 
     /// Valid when it exists, has not expired and was issued after the last password change.
+    /// Use extends it (sliding expiry), so an active administrator is never asked to log in again.
     fn valid(&self, token: &str, password_updated: i64) -> bool {
-        let s = self.sessions.lock();
-        s.get(token)
-            .is_some_and(|v| v.expires > Instant::now() && v.created_unix >= password_updated)
+        let h = token_hash(token);
+        let now = now_unix();
+        let ttl = self.ttl.as_secs() as i64;
+        let mut s = self.sessions.lock();
+        let Some(v) = s.get_mut(&h) else { return false };
+        if v.expires_unix <= now || v.created_unix < password_updated {
+            return false;
+        }
+        // Write at most when a tenth of the lifetime has passed, not on every request.
+        if v.expires_unix - now < ttl - ttl / 10 {
+            v.expires_unix = now + ttl;
+            if let Some(st) = &self.storage {
+                let _ = st.session_put(&h, v.created_unix, v.expires_unix);
+            }
+        }
+        true
+    }
+
+    fn end_session(&self, token: &str) {
+        let h = token_hash(token);
+        self.sessions.lock().remove(&h);
+        if let Some(st) = &self.storage {
+            let _ = st.session_delete(&h);
+        }
     }
 
     fn throttled(&self, ip: IpAddr) -> bool {
@@ -315,7 +374,7 @@ pub async fn login(State(s): State<AppState>, req: Request) -> Response {
 
 pub async fn logout(State(s): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(t) = token_from(&headers) {
-        s.auth.sessions.lock().remove(&t);
+        s.auth.end_session(&t);
     }
     let mut res = Json(json!({ "ok": true })).into_response();
     res.headers_mut().insert(
@@ -414,10 +473,7 @@ fn session_response(s: &AppState, ip: IpAddr) -> Response {
     let token = s.auth.new_session();
     tracing::info!(%ip, "administrator logged in");
     let secure = if s.auth.secure_cookie { "; Secure" } else { "" };
-    let cookie = format!(
-        "{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{secure}",
-        s.auth.ttl.as_secs()
-    );
+    let cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}{secure}");
     let mut res = Json(json!({ "ok": true, "token": token })).into_response();
     if let Ok(v) = HeaderValue::from_str(&cookie) {
         res.headers_mut().insert(header::SET_COOKIE, v);

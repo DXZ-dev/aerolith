@@ -58,18 +58,34 @@ pub const CATALOG: &[(&str, &str, &str, bool)] = &[
     ),
 ];
 
+/// Public resolvers offered for benchmarking and adding (plain DNS over UDP/TCP).
+pub const RESOLVER_CATALOG: &[(&str, &str, &str)] = &[
+    ("Cloudflare", "1.1.1.1:53", "Fast, privacy-focused, no filtering"),
+    ("Cloudflare (secondary)", "1.0.0.1:53", "Second Cloudflare address"),
+    ("Cloudflare Malware", "1.1.1.2:53", "Blocks malware domains"),
+    ("Quad9", "9.9.9.9:53", "Blocks malicious domains, non-profit"),
+    ("Google", "8.8.8.8:53", "Large global network, no filtering"),
+    ("Google (secondary)", "8.8.4.4:53", "Second Google address"),
+    ("AdGuard DNS", "94.140.14.14:53", "Blocks ads and trackers"),
+    ("OpenDNS", "208.67.222.222:53", "Cisco, optional filtering"),
+];
+
 pub struct Control {
-    base: Config,
-    data_dir: PathBuf,
-    settings: parking_lot::Mutex<Settings>,
+    pub(crate) base: Config,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) settings: parking_lot::Mutex<Settings>,
     /// Serialises changes so two browser tabs cannot interleave them.
     ops: tokio::sync::Mutex<()>,
-    resolver: Arc<Resolver>,
+    pub(crate) resolver: Arc<Resolver>,
     dns: tokio::sync::Mutex<(DnsServer, Vec<SocketAddr>)>,
     storage: Storage,
     info: Arc<parking_lot::RwLock<serde_json::Value>>,
     web_listen: SocketAddr,
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
+    pub(crate) traffic: Arc<crate::insight::Traffic>,
+    started: std::time::Instant,
+    last_bench: parking_lot::Mutex<Option<serde_json::Value>>,
+    router_names: parking_lot::Mutex<std::collections::HashMap<IpAddr, (Option<String>, i64)>>,
 }
 
 #[derive(Debug)]
@@ -153,6 +169,10 @@ impl Control {
             info,
             web_listen,
             http,
+            traffic: Arc::new(crate::insight::Traffic::default()),
+            started: std::time::Instant::now(),
+            last_bench: parking_lot::Mutex::new(None),
+            router_names: parking_lot::Mutex::default(),
         }))
     }
 
@@ -498,11 +518,265 @@ impl Control {
     }
 }
 
+// ----- resolvers, devices and system views -----
+impl Control {
+    fn upstream_candidates(&self, with_catalog: bool) -> Vec<aerolith_core::config::UpstreamConfig> {
+        use aerolith_core::config::{UpstreamConfig, UpstreamProtocol};
+        let mut v: Vec<UpstreamConfig> = self
+            .resolver
+            .upstreams()
+            .status()
+            .into_iter()
+            .map(|u| UpstreamConfig {
+                name: u.name,
+                address: u.address,
+                protocol: u.protocol,
+            })
+            .collect();
+        if with_catalog {
+            for (n, a, _) in RESOLVER_CATALOG {
+                let addr: SocketAddr = a.parse().expect("catalog address");
+                if !v.iter().any(|u| u.address == addr) {
+                    v.push(UpstreamConfig {
+                        name: n.to_string(),
+                        address: addr,
+                        protocol: UpstreamProtocol::Udp,
+                    });
+                }
+            }
+            if let Some((g, _)) = crate::insight::default_gateway() {
+                let addr = SocketAddr::new(IpAddr::V4(g), 53);
+                if !v.iter().any(|u| u.address == addr) {
+                    v.push(UpstreamConfig {
+                        name: "Your router".into(),
+                        address: addr,
+                        protocol: UpstreamProtocol::Udp,
+                    });
+                }
+            }
+        }
+        v
+    }
+
+    async fn benchmark(&self, with_catalog: bool) -> serde_json::Value {
+        let res = dns_engine::bench::benchmark(self.upstream_candidates(with_catalog), 2, Duration::from_secs(2)).await;
+        let current: Vec<SocketAddr> = self.resolver.upstreams().status().iter().map(|u| u.address).collect();
+        let v = json!({ "ran_unix": now_unix(), "results": res, "current": current, "names_tested": dns_engine::bench::TEST_NAMES });
+        *self.last_bench.lock() = Some(v.clone());
+        v
+    }
+
+    fn resolvers_view(&self) -> serde_json::Value {
+        let s = self.settings.lock();
+        let catalog: Vec<_> = RESOLVER_CATALOG
+            .iter()
+            .map(|(n, a, d)| json!({ "name": n, "address": a, "description": d }))
+            .collect();
+        json!({
+            "upstreams": self.resolver.upstreams().status(),
+            "auto_select": s.auto_select,
+            "catalog": catalog,
+            "router": crate::insight::default_gateway().map(|(g, _)| g),
+            "last_benchmark": *self.last_bench.lock(),
+            "from_settings": s.upstreams.is_some(),
+        })
+    }
+
+    async fn apply_upstreams(&self, list: Vec<aerolith_core::config::UpstreamConfig>, reason: &str) -> Result<(), ApiError> {
+        if list.is_empty() {
+            return Err(bad("keep at least one resolver"));
+        }
+        let mut next = self.settings.lock().clone();
+        let before = self
+            .resolver
+            .upstreams()
+            .status()
+            .iter()
+            .map(|u| format!("{} {}", u.name, u.address))
+            .collect::<Vec<_>>()
+            .join(", ");
+        next.upstreams = Some(list.clone());
+        let cfg = self.commit(next)?;
+        self.resolver.swap_upstreams(dns_engine::UpstreamPool::new(&cfg.dns));
+        let after = list
+            .iter()
+            .map(|u| format!("{} {}", u.name, u.address))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.journal("dns", "set_upstreams", reason, Some(&before), Some(&after));
+        tracing::info!(%after, %reason, "upstream resolvers changed");
+        Ok(())
+    }
+
+    async fn set_upstreams(&self, list: Vec<aerolith_core::config::UpstreamConfig>) -> Result<serde_json::Value, ApiError> {
+        let _op = self.ops.lock().await;
+        self.apply_upstreams(list, "changed in the web interface").await?;
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn set_auto_select(&self, enabled: bool) -> Result<serde_json::Value, ApiError> {
+        let _op = self.ops.lock().await;
+        let mut next = self.settings.lock().clone();
+        next.auto_select = enabled;
+        self.commit(next)?;
+        self.journal(
+            "dns",
+            if enabled { "enable_auto_select" } else { "disable_auto_select" },
+            "changed in the web interface",
+            None,
+            None,
+        );
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Moves the fastest resolver first when it beats the current first one by more than 20 %
+    /// (hysteresis: small differences never cause flapping).
+    pub async fn auto_select_once(&self) -> Option<String> {
+        if !self.settings.lock().auto_select {
+            return None;
+        }
+        let current: Vec<aerolith_core::config::UpstreamConfig> = self.upstream_candidates(false);
+        if current.len() < 2 {
+            return None;
+        }
+        let res = dns_engine::bench::benchmark(current.clone(), 2, Duration::from_secs(2)).await;
+        let first = res.iter().find(|r| r.address == current[0].address)?;
+        let best = res.first()?;
+        let better = match (best.score, first.score) {
+            (Some(b), Some(f)) => b < f * 0.8,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if best.address == current[0].address || !better {
+            return None;
+        }
+        let mut list = current.clone();
+        let pos = list.iter().position(|u| u.address == best.address)?;
+        let chosen = list.remove(pos);
+        list.insert(0, chosen.clone());
+        let reason = format!(
+            "automatic selection: {} ({:.1} ms) was faster than {} ({})",
+            chosen.name,
+            best.score.unwrap_or(0.0),
+            current[0].name,
+            first.score.map(|s| format!("{s:.1} ms")).unwrap_or_else(|| "not answering".into())
+        );
+        let _op = self.ops.lock().await;
+        self.apply_upstreams(list, &reason).await.ok()?;
+        Some(reason)
+    }
+
+    async fn devices(&self) -> serde_json::Value {
+        let arp = crate::insight::arp_table();
+        let clients = self.resolver.clients().snapshot();
+        let names = self.settings.lock().device_names.clone();
+        let gw = crate::insight::default_gateway();
+        let own: std::collections::HashSet<IpAddr> = interfaces().into_iter().map(|(_, ip)| ip).collect();
+        let mut ips: Vec<IpAddr> = arp.iter().map(|n| n.ip).collect();
+        for ip in clients.keys() {
+            if !ips.contains(ip) {
+                ips.push(*ip);
+            }
+        }
+        // Names from the router, cached for 10 minutes.
+        let now = now_unix();
+        if let Some((g, _)) = gw {
+            let need: Vec<IpAddr> = {
+                let c = self.router_names.lock();
+                ips.iter()
+                    .filter(|ip| ip.is_ipv4() && !ip.is_loopback() && c.get(ip).is_none_or(|(_, t)| now - t > 600))
+                    .copied()
+                    .collect()
+            };
+            let mut set = tokio::task::JoinSet::new();
+            for ip in need.into_iter().take(64) {
+                set.spawn(async move { (ip, crate::insight::router_name(g, ip).await) });
+            }
+            while let Some(Ok((ip, n))) = set.join_next().await {
+                self.router_names.lock().insert(ip, (n, now));
+            }
+        }
+        let rn = self.router_names.lock().clone();
+        let mut out: Vec<serde_json::Value> = ips
+            .into_iter()
+            .map(|ip| {
+                let n = arp.iter().find(|n| n.ip == ip);
+                let mac = n.map(|n| n.mac.clone());
+                let key = mac.clone().unwrap_or_else(|| ip.to_string());
+                let c = clients.get(&ip);
+                let (name, source) = match (names.get(&key), rn.get(&ip).and_then(|x| x.0.clone())) {
+                    (Some(n), _) => (Some(n.clone()), Some("you")),
+                    (None, Some(r)) => (Some(r), Some("router")),
+                    _ if ip.is_loopback() || own.contains(&ip) => (Some("This server".to_string()), Some("aerolith")),
+                    _ => (None, None),
+                };
+                let mut services: Vec<serde_json::Value> = c
+                    .map(|c| {
+                        c.services
+                            .iter()
+                            .map(|(svc, u)| json!({ "service": svc, "category": u.category, "lookups": u.lookups, "first_seen_unix": u.first_seen_unix, "last_seen_unix": u.last_seen_unix }))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                services.sort_by_key(|v| std::cmp::Reverse(v["last_seen_unix"].as_i64().unwrap_or(0)));
+                json!({
+                    "key": key,
+                    "ip": ip,
+                    "mac": mac,
+                    "randomized_mac": mac.as_deref().is_some_and(crate::insight::randomized_mac),
+                    "interface": n.map(|n| n.interface.clone()),
+                    "name": name,
+                    "name_source": source,
+                    "is_router": gw.as_ref().is_some_and(|(g, _)| IpAddr::V4(*g) == ip),
+                    "uses_aerolith": c.is_some(),
+                    "queries": c.map(|c| c.queries),
+                    "blocked": c.map(|c| c.blocked),
+                    "first_seen_unix": c.map(|c| c.first_seen_unix),
+                    "last_seen_unix": c.map(|c| c.last_seen_unix),
+                    "services": services,
+                })
+            })
+            .collect();
+        out.sort_by_key(|d| {
+            (
+                std::cmp::Reverse(d["last_seen_unix"].as_i64().unwrap_or(0)),
+                d["ip"].as_str().unwrap_or("").to_string(),
+            )
+        });
+        json!({ "devices": out, "now_unix": now, "router": gw.as_ref().map(|(g, _)| *g), "counters_since_unix": now - self.started.elapsed().as_secs() as i64 })
+    }
+
+    async fn set_device_name(&self, key: String, name: String) -> Result<serde_json::Value, ApiError> {
+        let key = key.trim().to_lowercase();
+        if key.is_empty() || key.len() > 64 {
+            return Err(bad("invalid device"));
+        }
+        let name: String = name.trim().chars().take(60).collect();
+        let _op = self.ops.lock().await;
+        let mut next = self.settings.lock().clone();
+        let before = next.device_names.get(&key).cloned();
+        if name.is_empty() {
+            next.device_names.remove(&key);
+        } else {
+            next.device_names.insert(key.clone(), name.clone());
+        }
+        self.commit(next)?;
+        self.journal(
+            "devices",
+            "rename_device",
+            &format!("device {key} renamed in the web interface"),
+            before.as_deref(),
+            Some(&name),
+        );
+        Ok(json!({ "ok": true }))
+    }
+}
+
 fn fmt_addrs(a: &[SocketAddr]) -> String {
     a.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ")
 }
 
-fn root_cause(e: &(dyn std::error::Error + 'static)) -> String {
+pub(crate) fn root_cause(e: &(dyn std::error::Error + 'static)) -> String {
     let mut cur: &dyn std::error::Error = e;
     while let Some(s) = cur.source() {
         cur = s;
@@ -563,7 +837,7 @@ impl reqwest::dns::Resolve for OwnResolver {
     }
 }
 
-async fn lookup(r: &Resolver, host: &str, t: hickory_proto::rr::RecordType) -> Vec<IpAddr> {
+pub(crate) async fn lookup(r: &Resolver, host: &str, t: hickory_proto::rr::RecordType) -> Vec<IpAddr> {
     use hickory_proto::op::{Message, MessageType, OpCode, Query};
     use hickory_proto::rr::{Name, RData};
     let Ok(name) = Name::from_ascii(format!("{host}.")) else {
@@ -609,6 +883,20 @@ struct AddBody {
 struct EnableBody {
     enabled: bool,
 }
+#[derive(Deserialize)]
+struct BenchBody {
+    #[serde(default)]
+    catalog: bool,
+}
+#[derive(Deserialize)]
+struct UpstreamsBody {
+    upstreams: Vec<aerolith_core::config::UpstreamConfig>,
+}
+#[derive(Deserialize)]
+struct NameBody {
+    key: String,
+    name: String,
+}
 
 pub fn routes(ctl: Ctl, app: shared_api::AppState) -> Router {
     Router::new()
@@ -641,8 +929,55 @@ pub fn routes(ctl: Ctl, app: shared_api::AppState) -> Router {
             )
             .delete(|State(c): State<Ctl>, UrlPath(id): UrlPath<String>| async move { c.remove_list(&id).await.map(Json) }),
         )
+        .route("/api/v1/dns/resolvers", get(|State(c): State<Ctl>| async move { Json(c.resolvers_view()) }))
+        .route(
+            "/api/v1/dns/benchmark",
+            post(|State(c): State<Ctl>, Json(b): Json<BenchBody>| async move { Json(c.benchmark(b.catalog).await) }),
+        )
+        .route(
+            "/api/v1/settings/upstreams",
+            put(|State(c): State<Ctl>, Json(b): Json<UpstreamsBody>| async move { c.set_upstreams(b.upstreams).await.map(Json) }),
+        )
+        .route(
+            "/api/v1/settings/auto-select",
+            put(|State(c): State<Ctl>, Json(b): Json<EnableBody>| async move { c.set_auto_select(b.enabled).await.map(Json) }),
+        )
+        .route("/api/v1/devices", get(|State(c): State<Ctl>| async move { Json(c.devices().await) }))
+        .route(
+            "/api/v1/devices/name",
+            put(|State(c): State<Ctl>, Json(b): Json<NameBody>| async move { c.set_device_name(b.key, b.name).await.map(Json) }),
+        )
+        .route("/api/v1/traffic", get(|State(c): State<Ctl>| async move { Json(c.traffic.view()) }))
+        .route(
+            "/api/v1/server",
+            get(|State(c): State<Ctl>| async move { Json(crate::insight::server_status(&c.data_dir, c.started)) }),
+        )
+        .route(
+            "/api/v1/routing",
+            get(|| async {
+                Json(json!({ "routes": crate::insight::routes(), "gateway": crate::insight::default_gateway().map(|(g, i)| json!({ "address": g, "interface": i })), "interfaces": interfaces().into_iter().map(|(n, ip)| json!({ "name": n, "ip": ip })).collect::<Vec<_>>() }))
+            }),
+        )
+        .route("/api/v1/diagnostics", post(|State(c): State<Ctl>| async move { Json(crate::insight::diagnostics(&c).await) }))
+        .route("/api/v1/updates", get(|State(c): State<Ctl>| async move { Json(crate::insight::check_updates(&c).await) }))
         .with_state(ctl)
         .route_layer(axum::middleware::from_fn_with_state(app, shared_api::auth::guard))
+}
+
+/// Background work: interface traffic sampling and automatic resolver selection (every 6 hours).
+pub fn spawn_background(ctl: Ctl) -> Vec<tokio::task::JoinHandle<()>> {
+    let t = ctl.traffic.clone().spawn();
+    let a = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        let mut tick = tokio::time::interval(Duration::from_secs(6 * 3600));
+        loop {
+            tick.tick().await;
+            if let Some(r) = ctl.auto_select_once().await {
+                tracing::info!(%r, "resolver order changed");
+            }
+        }
+    });
+    vec![t, a]
 }
 
 /// Updates lists that were never downloaded or are older than a day; checks hourly.

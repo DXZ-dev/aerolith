@@ -1,7 +1,7 @@
 //! Settings changed from the web interface. They are stored by the service in
 //! `data_dir/settings.toml` (the only place it may write; `/etc` stays read-only to it) and applied
 //! on top of the administrator's configuration file. Deleting the file restores the file's values.
-use crate::config::{Config, ListSource, TlsMode};
+use crate::config::{Config, ListSource, TlsMode, UpstreamConfig};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
@@ -19,6 +19,12 @@ pub struct Settings {
     pub web_listen: Option<SocketAddr>,
     /// Blocklists downloaded from the internet.
     pub lists: Vec<RemoteList>,
+    /// Replaces `[dns] upstreams` when set (order = preference).
+    pub upstreams: Option<Vec<UpstreamConfig>>,
+    /// Re-order the upstreams by measured speed every few hours.
+    pub auto_select: bool,
+    /// Names given to devices in the interface, keyed by MAC address (or IP when no MAC is known).
+    pub device_names: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -91,6 +97,12 @@ impl Settings {
                 cfg.api.tls = TlsMode::SelfSigned;
             }
         }
+        if let Some(u) = &self.upstreams {
+            if u.len() > 8 {
+                return Err(Error::Config("at most 8 upstream resolvers".into()));
+            }
+            cfg.dns.upstreams = u.clone();
+        }
         for l in &self.lists {
             cfg.filter.lists.push(ListSource {
                 name: l.name.clone(),
@@ -132,6 +144,7 @@ mod tests {
                 rules: Some(10),
                 last_error: None,
             }],
+            ..Default::default()
         };
         s.save(d.path()).unwrap();
         let back = Settings::load(d.path()).unwrap();

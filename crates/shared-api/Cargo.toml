@@ -17,6 +17,7 @@ tokio.workspace = true
 tracing.workspace = true
 argon2 = "0.5"
 rand = "0.9"
+sha2 = "0.10"
 parking_lot.workspace = true
 
 [dev-dependencies]

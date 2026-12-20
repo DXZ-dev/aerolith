@@ -107,6 +107,22 @@ jobs:
           test "$(dig @127.0.0.1 doubleclick.net A +short)" = "0.0.0.0"
           test "$(curl -sk -b /tmp/jar -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -H "Origin: $B" -d '{"url":"http://example.com/list.txt"}' "$B/api/v1/lists")" = 400
           C "$B/api/v1/journal?limit=5" | jq -e 'map(.action) | index("add_list") and index("set_dns_listen")'
+          # resolvers: benchmark, re-order, journal
+          C -X POST -d '{"catalog":false}' "$B/api/v1/dns/benchmark" | jq -e '(.results | length) >= 1'
+          C "$B/api/v1/dns/resolvers" | jq '.upstreams | map(.address)'
+          jq -n '{upstreams:[{name:"Quad9",address:"9.9.9.9:53"},{name:"Cloudflare",address:"1.1.1.1:53"}]}' | C -X PUT --data-binary @- "$B/api/v1/settings/upstreams"
+          C "$B/api/v1/dns/resolvers" | jq -e '.upstreams[0].address == "9.9.9.9:53"'
+          dig @127.0.0.1 example.com A +short +time=3 | grep -E '^[0-9.]+$'
+          C "$B/api/v1/journal?limit=3" | jq -e 'map(.action) | index("set_upstreams")'
+          # devices, activity and system views
+          dig @127.0.0.1 www.netflix.com A +short +time=3 >/dev/null || true
+          C "$B/api/v1/devices" | jq -e '[.devices[] | select(.uses_aerolith)] | length >= 1'
+          C "$B/api/v1/devices" | jq -e '[.devices[].services[].service] | index("Netflix")'
+          C "$B/api/v1/server" | jq -e '.memory_total > 0 and .disk_total > 0 and .version != null'
+          C "$B/api/v1/routing" | jq -e '.gateway.address != null'
+          C -X POST "$B/api/v1/diagnostics" | jq -e '.checks | map(select(.id == "aerolith"))[0].status == "ok"'
+          sleep 6; C "$B/api/v1/traffic" | jq -e '(.interfaces | length) >= 1'
+          C "$B/api/v1/updates" | jq -e '.current != null'
           # settings survive a restart
           sudo systemctl restart aerolith
           sleep 3

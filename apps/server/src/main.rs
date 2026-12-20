@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod control;
+mod insight;
 mod tls;
 mod web;
 
@@ -177,14 +178,13 @@ async fn main() -> Result<()> {
         cfg.api.listen,
     )?;
     let updater = control::spawn_list_updater(ctl.clone());
+    let background = control::spawn_background(ctl.clone());
 
     let api_task = if cfg.api.enabled {
         let tls_files = tls::prepare(&cfg.api, &cfg.storage.data_dir).context("preparing TLS")?;
-        let auth = Arc::new(shared_api::auth::Auth::new(
-            cfg.api.require_auth,
-            cfg.api.session_hours,
-            tls_files.is_some(),
-        ));
+        let auth = Arc::new(
+            shared_api::auth::Auth::new(cfg.api.require_auth, cfg.api.session_hours, tls_files.is_some()).with_storage(storage.clone()),
+        );
         if cfg.api.require_auth && storage.admin_hash()?.is_none() {
             let code = shared_api::auth::generate_setup_code();
             let file = cfg.storage.data_dir.join("setup-code");
@@ -261,6 +261,7 @@ async fn main() -> Result<()> {
     tracing::info!("shutting down");
     ctl.shutdown().await;
     updater.abort();
+    background.iter().for_each(|t| t.abort());
     flush.abort();
     if let Some(t) = api_task {
         t.abort();

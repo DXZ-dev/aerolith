@@ -160,7 +160,7 @@ pub struct ApiConfig {
     pub listen: SocketAddr,
     /// Require administrator login for the web interface and API (strongly recommended).
     pub require_auth: bool,
-    /// Session lifetime in hours.
+    /// Hours a login stays valid without being used; every use extends it (sliding expiry).
     pub session_hours: u32,
     /// HTTPS for the web interface and API. Required for any non-loopback `listen` address.
     pub tls: TlsMode,
@@ -177,7 +177,7 @@ impl Default for ApiConfig {
             enabled: true,
             listen: "127.0.0.1:8053".parse().unwrap(),
             require_auth: true,
-            session_hours: 12,
+            session_hours: 720,
             tls: TlsMode::Off,
             tls_cert: None,
             tls_key: None,

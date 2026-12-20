@@ -14,18 +14,19 @@ Phase 4 (Linux Server) in progress. Priority set by the owner: Linux Server + we
 | shared-api | REST v1 + auth (argon2id, sessions, throttling, Origin check incl. HTTP/2 authority, password change revokes sessions), first-run setup with one-time code, `/system` | 8 tests |
 | aerolithd | DNS + web UI + API, `--check-config`, `set-admin-password`, refuses non-loopback API (no TLS yet) | real run on Windows 2026-12-19 |
 | Web UI | Redesigned after the Figma file (navy/cyan, sidebar with icons, bordered cards). Overview, DNS Intelligence, DNS Protection (explain), Blocklist Sources, Cache, Activity Log; 4-step first-run assistant (welcome, code+password, devices, done); login; other screens labelled "Soon" / "Not available yet"; strict CSP | checked in browser 2026-12-19 (v0.1.2) |
+| Settings & blocklists (0.1.3) | web-set DNS/web addresses (`settings.toml`, live DNS rebind, self-restart for web), blocklist download/validate/refresh, 6-step wizard | CI step "Settings and blocklists" |
+| 0.1.4 modules | persistent sessions (DB, sliding 30 days); resolver benchmark + re-order + auto-select; devices (ARP + DNS clients + router names); gaming/streaming/downloads/adaptive detection from DNS; bandwidth (/proc/net/dev); diagnostics; routing; server manager; update center | unit tests + CI API checks + local browser run 2026-12-19 |
 | Linux install | install.sh (OS/arch detection, SHA-256 verify, user, dirs, hardened unit, config validation, health check, rollback), update.sh, uninstall.sh (--purge), package-linux.sh | CI job `linux-install` on Ubuntu + systemd |
 
 CI: fmt + clippy + 35 tests on ubuntu & windows; `linux-install` job installs, queries with dig (UDP/TCP),
 logs in, reconfigures, upgrades, rejects a tampered archive and purges.
 
 ## Not done / known limitations
-- Releases v0.1.0, v0.1.1 and v0.1.2 exist as **drafts** (release.yml green: tests, x86_64 + aarch64 packages, SHA256SUMS).
-  Publishing it is the owner's decision; until then `install.sh` without `--archive` finds no release.
-- TLS is self-signed or admin-provided (no ACME). No signature verification of releases (checksums only).
-- Blocklists only from local files (no download/scheduling/versions); no DoH/DoT; no resolver benchmarking.
-- Not started: device discovery, Windows app, adaptive network, shaping, diagnostics, Update Center UI.
-- Scoped IPv6 hosts lines (`fe80::1%lo0`) were counted as malformed; fixed after v0.1.0 (counted as unsupported).
+- Releases up to v0.1.3 exist as **drafts**; publishing is the owner's decision.
+- TLS is self-signed or admin-provided (no ACME). Releases verified by checksum only (no signatures).
+- No DoH/DoT upstreams. No DHCP lease reading or IPv6 neighbour discovery for devices.
+- Shaping, priority profiles, game ping/jitter, gateway failover need gateway mode (not started; labelled in the UI).
+- Windows app postponed by the owner until the server is complete.
 
 ## Test deployment (owner's VM)
 - `root@192.168.18.70`, Ubuntu 24.04 in an LXC container; SSH key `~/.ssh/aerolith_vm` (on the owner's PC).
@@ -43,11 +44,5 @@ logs in, reconfigures, upgrades, rejects a tampered archive and purges.
   (runtime only, lost on reboot) to install curl and jq. The VM's own resolver config is otherwise untouched.
 
 ## Exact next task
-Owner wants setup to feel like AdGuard Home's first run: everything from the browser.
-1. Settings API + wizard steps: choose DNS listen addresses (list the server's interfaces) and the
-   web interface address from the browser. Needs config writes to a file the service may write
-   (e.g. /var/lib/aerolith/override.toml, journaled, validated, restart/apply) — /etc is read-only to it.
-2. Wizard/Blocklists step: pick recommended lists → needs the blocklist downloader below.
-3. Blocklist manager: download from URL with validation, last-known-good versions, scheduled updates.
-4. Resolver benchmarking + weighted selection with hysteresis (DNS Intelligence).
-5. Device discovery (DHCP leases, ARP/ND) → Device Manager screen.
+1. Validate v0.1.4 on the VM from the CI artifact (raise its `session_hours` to 720 with a backup), then tag v0.1.4 (draft release).
+2. Next server work: DoH/DoT upstreams, DHCP lease import for device names, gateway mode design (shaping, profiles).
