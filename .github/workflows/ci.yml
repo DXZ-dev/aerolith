@@ -163,3 +163,25 @@ jobs:
       - name: Service log on failure
         if: failure()
         run: sudo journalctl -u aerolith -n 100 --no-pager || true
+
+  # Builds the container image and checks it really serves DNS and the web API.
+  docker:
+    runs-on: ubuntu-latest
+    needs: rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -f installers/docker/Dockerfile -t aerolith:ci .
+      - name: Run it with host networking (as in compose.yml) and query it
+        run: |
+          set -x
+          docker run -d --name aerolith --network host -v aerolith-ci:/var/lib/aerolith aerolith:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8053/api/v1/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8053/api/v1/health | grep '"status":"ok"'
+          sudo apt-get install -y -qq dnsutils
+          dig +short +time=5 @127.0.0.1 -p 5353 example.com A | grep -E '^[0-9]+\.'
+          dig +short +tcp +time=5 @127.0.0.1 -p 5353 example.com A | grep -E '^[0-9]+\.'
+          docker exec aerolith id -un | grep aerolith
+      - name: Container logs
+        if: always()
+        run: docker logs aerolith 2>&1 | tail -30
