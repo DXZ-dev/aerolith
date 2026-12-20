@@ -154,6 +154,67 @@ pub fn detect(name: &str) -> Option<(&'static str, Category)> {
     }
 }
 
+/// Public secure-DNS providers (DNS over HTTPS/TLS host names). A device that looks one up is very
+/// probably using that resolver instead of this server, so its lookups may skip the filtering.
+const SECURE_DNS: &[(&str, &str)] = &[
+    ("dns.google", "Google"),
+    ("dns.google.com", "Google"),
+    ("cloudflare-dns.com", "Cloudflare"),
+    ("one.one.one.one", "Cloudflare"),
+    ("dns.quad9.net", "Quad9"),
+    ("dns.nextdns.io", "NextDNS"),
+    ("doh.opendns.com", "OpenDNS"),
+    ("dns.opendns.com", "OpenDNS"),
+    ("dns.mullvad.net", "Mullvad"),
+    ("doh.cleanbrowsing.org", "CleanBrowsing"),
+    ("doh.dns.sb", "DNS.SB"),
+    ("dns.sb", "DNS.SB"),
+    ("use-application-dns.net", "Firefox secure-DNS check"),
+];
+
+/// The secure-DNS provider `name` belongs to, if it is one.
+pub fn detect_secure_dns(name: &str) -> Option<&'static str> {
+    let mut rest = name;
+    loop {
+        if let Some((_, p)) = SECURE_DNS.iter().find(|(h, _)| *h == rest) {
+            return Some(p);
+        }
+        match rest.split_once('.') {
+            Some((_, r)) => rest = r,
+            None => return None,
+        }
+    }
+}
+
+/// Whether the main label of `name` looks machine-generated (long, high entropy, few vowels or many
+/// digits), like the names some malware tries in bulk. Only meaningful for names that do not exist.
+pub fn looks_generated(name: &str) -> bool {
+    let labels: Vec<&str> = name.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    let l = labels[labels.len() - 2];
+    let n = l.chars().count();
+    if n < 12 || !l.is_ascii() {
+        return false;
+    }
+    let mut counts = [0u32; 256];
+    for b in l.bytes() {
+        counts[b as usize] += 1;
+    }
+    let entropy: f64 = counts
+        .iter()
+        .filter(|c| **c > 0)
+        .map(|c| {
+            let p = f64::from(*c) / n as f64;
+            -p * p.log2()
+        })
+        .sum();
+    let vowels = l.bytes().filter(|b| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u')).count() as f64 / n as f64;
+    let digits = l.bytes().filter(u8::is_ascii_digit).count() as f64 / n as f64;
+    entropy >= 3.0 && (vowels < 0.25 || digits > 0.25)
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ServiceUse {
     pub category: Option<Category>,
@@ -213,6 +274,10 @@ pub struct ClientStats {
     pub nxdomain: u64,
     /// Names this device asked for the first time (counted up to a cap per device).
     pub new_names: u64,
+    /// Names that did not exist and look machine-generated.
+    pub dga_like: u64,
+    /// Secure-DNS providers this device looked up.
+    pub own_dns: Vec<&'static str>,
     #[serde(skip)]
     seen: std::collections::HashSet<u64>,
     pub first_seen_unix: i64,
@@ -247,6 +312,12 @@ impl ClientStats {
             out.blocked += p.blocked;
             out.nxdomain += p.nxdomain;
             out.new_names += p.new_names;
+            out.dga_like += p.dga_like;
+            for d in &p.own_dns {
+                if !out.own_dns.contains(d) {
+                    out.own_dns.push(d);
+                }
+            }
             out.first_seen_unix = if i == 0 {
                 p.first_seen_unix
             } else {
@@ -312,6 +383,14 @@ impl Clients {
         c.queries += 1;
         c.blocked += blocked as u64;
         c.nxdomain += nxdomain as u64;
+        if nxdomain && looks_generated(name) {
+            c.dga_like += 1;
+        }
+        if let Some(p) = detect_secure_dns(name) {
+            if !c.own_dns.contains(&p) && c.own_dns.len() < 16 {
+                c.own_dns.push(p);
+            }
+        }
         c.last_seen_unix = now_unix;
         {
             let minute = now_unix.div_euclid(60);
@@ -409,6 +488,33 @@ mod tests {
         let snap = c.snapshot();
         let m = ClientStats::merged(&[&snap[&a], &snap[&b]]);
         assert_eq!(m.activity(t + 10, 5).count(Category::Streaming), 2);
+    }
+
+    #[test]
+    fn spots_generated_names_and_secure_dns() {
+        for n in ["xkqjzpwvmtrnbgh.com", "kdj3h2k9s8dh2k3j.net", "q7w8e9r1t2y3u4i5.info"] {
+            assert!(looks_generated(n), "{n}");
+        }
+        for n in [
+            "wikipedia.org",
+            "internationalbusinessmachines.com",
+            "www.google.com",
+            "a.b",
+            "steamcommunity.com",
+            "rr3---sn-abcdefg.googlevideo.com",
+        ] {
+            assert!(!looks_generated(n), "{n}");
+        }
+        assert_eq!(detect_secure_dns("mozilla.cloudflare-dns.com"), Some("Cloudflare"));
+        assert_eq!(detect_secure_dns("dns.google"), Some("Google"));
+        assert_eq!(detect_secure_dns("notdns.google.example"), None);
+        let c = Clients::default();
+        let ip: IpAddr = "192.168.1.50".parse().unwrap();
+        c.record(ip, "dns.google", false, false, 10);
+        c.record(ip, "xkqjzpwvmtrnbgh.com", false, true, 11);
+        c.record(ip, "xkqjzpwvmtrnbgh.com", false, false, 12); // exists: not counted
+        let s = &c.snapshot()[&ip];
+        assert_eq!((s.dga_like, s.own_dns.clone()), (1, vec!["Google"]));
     }
 
     #[test]

@@ -249,6 +249,7 @@ const SCREENS = {
       h("div", { class: "grid g11 section" },
         card("Activity", "Allowed and blocked every 30 seconds", stackBars(tl, { aLabel: "Allowed", bLabel: "Blocked", label: "Allowed and blocked queries" })),
         card("Sources", "Domains per list", hbars(sum.lists.filter((l) => l.report).sort((a, b) => b.report.rules - a.report.rules).map((l) => ({ label: l.name, value: l.report.rules })), { empty: "No list is loaded. Add one in Blocklist Sources." }))),
+      h("div", { class: "section" }, await threatPanel().catch((e) => card("Threat protection", null, h("p", { class: "err" }, e.message)))),
       h("div", { class: "section" },
       card("Explain a decision", "Is this domain blocked?",
         h("form", { class: "inline", onsubmit: onCheck }, input, h("button", { type: "submit" }, "Check domain")), out,
@@ -428,6 +429,7 @@ const SCREENS = {
       card("DNS server", "Where AEROLITH answers DNS queries", dnsPicker(st, () => render(true))),
       h("div", { class: "section" }, await protectPanel()),
       h("div", { class: "section" }, card("Web interface", "Where this page is served", webPicker(st))),
+      h("div", { class: "section" }, await syncPanel().catch((e) => card("Two servers, same rules", null, h("p", { class: "err" }, e.message)))),
       h("div", { class: "section" }, await accountPanel().catch((e) => card("Account and security", null, h("p", { class: "err" }, e.message)))),
       h("div", { class: "section" }, await encryptedPanel().catch((e) => card("Encrypted DNS for your devices", null, h("p", { class: "err" }, e.message)))),
       h("div", { class: "section" }, card("Backup", "Export and import your settings", backupPanel())),
@@ -473,9 +475,15 @@ const SCREENS = {
 
   async devices() {
     const d = await api("/devices");
+    const fam = await api("/family").catch(() => ({ pauses: {}, now_unix: 0 }));
     const msg = h("p", { role: "status" });
+    const doPause = async (key, minutes) => { try { await post("/pause", { key, minutes }); render(true); } catch (e) { msg.className = "err"; msg.textContent = e.message; } };
+    const doResume = async (key) => { try { await post("/resume", { key }); render(true); } catch (e) { msg.className = "err"; msg.textContent = e.message; } };
+    const clock = (u) => new Date(u * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const pauseSel = (key, label) => h("select", { class: "small-btn", "aria-label": "Pause internet for " + label, onchange: (ev) => { if (ev.target.value) doPause(key, Number(ev.target.value)); } }, h("option", { value: "" }, "Pause…"), ...[[15, "15 minutes"], [60, "1 hour"], [180, "3 hours"], [480, "8 hours"]].map(([v, t]) => h("option", { value: String(v) }, t)));
+    const allPaused = fam.pauses && fam.pauses["*"];
     const rename = async (dev) => {
-      const name = prompt(`Name for ${dev.ip}${dev.mac ? " (" + dev.mac + ")" : ""}`, dev.name_source === "you" ? dev.name : "");
+      const name = prompt(`Name for ${dev.ip}${dev.mac ? " (" + dev.mac + ")" : ""}`, dev.name_source === "you" ? dev.name : (dev.suggested_name || ""));
       if (name === null) return;
       try { await api("/devices/name", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: dev.key, name }) }); render(true); }
       catch (e) { msg.className = "err"; msg.textContent = e.message; }
@@ -483,6 +491,12 @@ const SCREENS = {
     const using = d.devices.filter((x) => x.uses_aerolith).length;
     return [
       head("Devices & profiles", "Devices this server can see on the network (ARP neighbours) and every client that sent it DNS queries. Names come from you, or from your router when it knows them."),
+      h("div", { class: "section" }, card("Pause the internet", "Stops new lookups for one device or for everyone, for a while",
+        h("div", { class: "btn-row" },
+          allPaused ? h("span", { class: "tag warn" }, "Everyone paused until " + clock(allPaused)) : null,
+          allPaused ? h("button", { type: "button", onclick: () => doResume(null) }, "Resume everyone") : pauseSel(null, "everyone"),
+          h("span", { class: "small" }, "Pause one device from its row below.")),
+        h("p", { class: "note" }, fam.note || ""))),
       h("div", { class: "grid g3" },
         statCard("Devices seen", fmt(d.devices.length), [h("span", {}, "on the network now or recently")]),
         statCard("Using AEROLITH", fmt(using), [h("span", {}, "sent DNS queries since start")], "cy"),
@@ -499,8 +513,8 @@ const SCREENS = {
             h("td", { class: "r" }, x.queries == null ? "—" : fmt(x.queries)),
             h("td", { class: "r cy" }, x.blocked == null ? "—" : fmt(x.blocked)),
             h("td", {}, x.last_seen_unix ? ago(x.last_seen_unix) : h("span", { class: "small" }, "does not use AEROLITH")),
-            h("td", {}, x.activity && x.activity.profile ? h("span", { class: "tag gap " + (["gaming", "streaming", "video", "social", "downloading"].includes(x.activity.profile) ? "ok" : ""), title: x.activity.basis }, x.activity.label + (x.activity.service ? " · " + x.activity.service : "")) : null, x.policy ? h("span", { class: "tag warn gap" }, "Blocked: " + x.policy.blocked.join(", ") + (x.policy.schedule ? " (scheduled)" : "")) : null, x.services.slice(0, 3).map((v) => h("span", { class: "tag gap " + (d.now_unix - v.last_seen_unix < 600 ? "cy" : "") }, v.service))),
-            h("td", { class: "r actions" }, !x.is_router && x.category !== "this server" ? h("button", { class: "quiet small-btn", type: "button", onclick: () => policyDialog(x, () => render(true)) }, x.policy ? "Limits ●" : "Limits") : null, h("button", { class: "quiet small-btn", type: "button", onclick: () => rename(x) }, "Rename")))))))
+            h("td", {}, x.paused_until ? h("span", { class: "tag warn gap" }, "Paused until " + clock(x.paused_until)) : null, x.own_dns && x.own_dns.filter((p) => p !== "Firefox secure-DNS check").length ? h("span", { class: "tag warn gap", title: "It looked up a secure-DNS provider, so it may not be using this server for everything" }, "Own secure DNS: " + x.own_dns.filter((p) => p !== "Firefox secure-DNS check").join(", ")) : null, x.generated_names > 0 ? h("span", { class: "tag warn gap", title: "Names that do not exist and look machine-generated" }, x.generated_names + " odd names") : null, x.blocklists_off ? h("span", { class: "tag gap" }, "No blocklists") : null, x.activity && x.activity.profile ? h("span", { class: "tag gap " + (["gaming", "streaming", "video", "social", "downloading"].includes(x.activity.profile) ? "ok" : ""), title: x.activity.basis }, x.activity.label + (x.activity.service ? " · " + x.activity.service : "")) : null, x.policy ? h("span", { class: "tag warn gap" }, "Blocked: " + x.policy.blocked.join(", ") + (x.policy.schedule ? " (scheduled)" : "")) : null, x.services.slice(0, 3).map((v) => h("span", { class: "tag gap " + (d.now_unix - v.last_seen_unix < 600 ? "cy" : "") }, v.service))),
+            h("td", { class: "r actions" }, !x.is_router && x.category !== "this server" ? (x.paused_until ? h("button", { class: "quiet small-btn", type: "button", onclick: () => doResume(x.key) }, "Resume") : pauseSel(x.key, x.name || String(x.ip))) : null, !x.is_router && x.category !== "this server" ? h("button", { class: "quiet small-btn", type: "button", onclick: () => policyDialog(x, () => render(true)) }, x.policy ? "Limits ●" : "Limits") : null, h("button", { class: "quiet small-btn", type: "button", onclick: () => rename(x) }, "Rename")))))))
           : h("p", { class: "empty" }, "No devices seen yet. Devices appear when they talk to this server or send it DNS queries."), msg,
         h("p", { class: "note" }, "Counters reset when the service restarts. Only counts are kept — never a list of visited sites. Devices seen only through IPv6 are listed under their IPv6 address."))),
       h("div", { class: "section" }, await autoProfilesPanel(d.devices).catch((e) => card("Automatic profiles", null, h("p", { class: "err" }, e.message)))),
@@ -953,7 +967,9 @@ function policyDialog(dev, done) {
   const wrap = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": "Limits for " + (dev.name || dev.ip) },
     h("section", { class: "card" }, h("h2", {}, "Limits for " + (dev.name || String(dev.ip))),
       h("p", { class: "small" }, "Lookups of known services in the chosen categories are blocked for this device only. It works because the device uses AEROLITH as its DNS; apps with their own secure DNS can get around it."),
+      h("div", { class: "btn-row" }, h("span", { class: "small" }, "Ready-made:"), ...[["bedtime", "Bedtime"], ["school", "School hours"], ["work", "Work focus"], ["guest", "Guest"]].map(([id, t]) => h("button", { class: "quiet small-btn", type: "button", title: "Replaces this device's limits", onclick: async () => { try { await post("/devices/preset", { key, preset: id }); wrap.remove(); done(); } catch (e) { msg.className = "err"; msg.textContent = e.message; } } }, t))),
       h("div", { class: "optlist" }, boxes.map(([, b, label]) => h("label", { class: "optrow" }, b, h("span", {}, label)))),
+      h("label", { class: "optrow" }, h("input", { type: "checkbox", checked: dev.blocklists_off || null, onchange: async (ev) => { try { await api("/devices/filter", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key, off: ev.target.checked }) }); msg.className = "ok-text"; msg.textContent = ev.target.checked ? "This device now skips the blocklists." : "Blocklists are back on for this device."; } catch (e) { msg.className = "err"; msg.textContent = e.message; } } }), h("span", {}, "Skip the blocklists for this device (its own limits still apply)")),
       h("div", { class: "btn-row" }, h("span", { class: "small" }, "For"), dur),
       h("label", { class: "optrow" }, useSch, h("span", {}, "Only at certain times")), schBox,
       h("div", { class: "btn-row" }, h("button", { type: "button", onclick: () => save(false) }, "Save"), dev.policy ? h("button", { class: "quiet", type: "button", onclick: () => save(true) }, "Remove limits") : null, h("button", { class: "quiet", type: "button", onclick: () => wrap.remove() }, "Cancel")),
@@ -1047,6 +1063,40 @@ function bars(samples, max) {
     samples.map((x) => h("div", { class: "bar" }, h("span", { class: "rx", pct: (x.rx_bps / max) * 100, title: `↓ ${rate(x.rx_bps)}` }), h("span", { class: "tx", pct: (x.tx_bps / max) * 100, title: `↑ ${rate(x.tx_bps)}` }))));
 }
 
+async function threatPanel() {
+  const t = await api("/threat-protection");
+  const msg = h("p", { class: "note", role: "status" });
+  const go = async (ev) => {
+    ev.target.disabled = true; msg.className = "note"; msg.textContent = "Downloading the lists… this can take a minute.";
+    try { const r = await post("/threat-protection", {}); const bad = r.results.filter((x) => x.result === "failed"); msg.className = bad.length ? "err" : "ok-text"; msg.textContent = bad.length ? bad.map((x) => `${x.name}: ${x.error}`).join("; ") : "Threat protection is on."; setTimeout(() => render(true), 1200); }
+    catch (e) { msg.className = "err"; msg.textContent = e.message; ev.target.disabled = false; }
+  };
+  return card("Threat protection", "Block phishing, scams, malware and abused domains with one switch",
+    h("ul", { class: "plain" }, t.lists.map((l) => h("li", {}, h("span", { class: "tag gap " + (l.on ? "ok" : "") }, l.on ? "On" : "Off"), h("b", {}, l.name), " — " + l.description))),
+    t.all_on ? h("p", { class: "ok-text" }, "All the lists are on.") : h("div", { class: "btn-row" }, h("button", { type: "button", onclick: go }, t.on ? "Turn on the rest" : "Turn on threat protection")),
+    h("p", { class: "note" }, "Lists are public and updated automatically. A blocked site shows as blocked in the query log, and you can allow it with a rule if a list gets it wrong."), msg);
+}
+
+async function syncPanel() {
+  const s = await api("/sync");
+  const msg = h("p", { class: "note", role: "status" });
+  const url = h("input", { type: "text", value: s.following ? s.following.primary_url : "", placeholder: "https://192.168.1.10:8053", "aria-label": "Main server address", autocomplete: "off" });
+  const tok = h("input", { type: "password", placeholder: s.following && s.following.token_saved ? "(saved; type to replace)" : "Read-only API token from the main server", "aria-label": "API token", autocomplete: "off" });
+  const every = h("select", { "aria-label": "How often" }, [[5, "5 minutes"], [15, "15 minutes"], [60, "1 hour"]].map(([v, t]) => h("option", { value: String(v) }, "Every " + t)));
+  every.value = String(s.following ? s.following.every_min : 15);
+  const call = async (fn, ok) => { try { const r = await fn(); msg.className = "ok-text"; msg.textContent = ok(r); setTimeout(() => render(true), 1000); } catch (e) { msg.className = "err"; msg.textContent = e.message; } };
+  const save = (ev) => { ev.preventDefault(); call(() => api("/sync", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ primary_url: url.value, token: tok.value || null, every_min: Number(every.value) }) }), () => "Saved. Use “Sync now” to copy the settings."); };
+  return card("Two servers, same rules", "Follow another AEROLITH server so you set things once",
+    s.following ? h("p", {}, "This server copies the settings of ", h("b", {}, s.following.primary_url), s.last_ok_unix ? `. Last successful sync ${ago(s.last_ok_unix)}${s.last_change_unix ? `, last change ${ago(s.last_change_unix)}` : ""}.` : ". It has not synced yet.") : h("p", { class: "empty" }, "This server is standalone."),
+    s.last_error ? h("p", { class: "err" }, s.last_error) : null,
+    h("form", { class: "stack", onsubmit: save },
+      h("label", {}, "Main server (private address)", url), h("label", {}, "Read-only token", tok), h("label", {}, "Check", every),
+      h("div", { class: "btn-row" }, h("button", { type: "submit" }, "Follow this server"),
+        s.following ? h("button", { type: "button", class: "quiet", onclick: () => call(() => post("/sync/now", {}), (r) => (r.changed ? "Settings copied." : "Already up to date.")) }, "Sync now") : null,
+        s.following ? h("button", { type: "button", class: "quiet", onclick: () => call(() => api("/sync", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ off: true }) }), () => "Stopped following.") }, "Stop following") : null)),
+    h("p", { class: "note" }, "Shared: " + s.shares + ". Never shared: " + s.never_shared + ". Create the token on the main server (Settings → Account and security → API tokens, read-only). While following, local changes to shared settings are replaced at the next sync."), msg);
+}
+
 async function autoProfilesPanel(devices) {
   const a = await api("/auto-profiles");
   const msg = h("p", { class: "note", role: "status" });
@@ -1095,7 +1145,7 @@ async function autoProfilesPanel(devices) {
 
 async function alertsPanel() {
   const a = await api("/alerts");
-  const NAMES = { dns_down: "DNS stops working", dns_recovered: "DNS works again", list_failed: "A blocklist fails to update", new_device: "A new device joins", anomaly: "A device acts unusually", backup_failed: "The daily backup fails" };
+  const NAMES = { dns_down: "DNS stops working", weekly_report: "Every Monday morning: a summary of the week", dns_recovered: "DNS works again", list_failed: "A blocklist fails to update", new_device: "A new device joins", anomaly: "A device acts unusually", backup_failed: "The daily backup fails" };
   const msg = h("p", { class: "note", role: "status" });
   const token = h("input", { type: "password", placeholder: a.telegram.configured ? "(saved; type to replace)" : "Bot token from @BotFather", autocomplete: "off", "aria-label": "Telegram bot token" });
   const chat = h("input", { type: "text", value: a.telegram.chat || "", placeholder: "Chat id", "aria-label": "Telegram chat id" });
@@ -1135,7 +1185,7 @@ async function protectPanel() {
   rate.value = String(p.rate_limit_qps);
   rate.addEventListener("change", () => save({ rate_limit_qps: Number(rate.value) }, "Saved."));
   return card("Protection options", "How blocking answers, and a guard against a misbehaving device",
-    h("dl", { class: "kv" }, h("dt", {}, "Blocked names"), h("dd", {}, mode), h("dt", {}, "Limit per device"), h("dd", {}, rate)),
+    h("dl", { class: "kv" }, h("dt", {}, "Blocked names"), h("dd", {}, mode), h("dt", {}, "Limit per device"), h("dd", {}, rate), h("dt", {}, "Browser secure-DNS check"), h("dd", {}, h("label", { class: "chk" }, h("input", { type: "checkbox", checked: p.secure_dns_check || null, onchange: (ev) => save({ secure_dns_check: ev.target.checked }, "Saved.") }), "Tell Firefox to keep using this network's DNS"))),
     p.rate_limited ? h("p", { class: "note" }, `${fmt(p.rate_limited)} queries have been dropped by this limit since the service started.`) : null, msg);
 }
 

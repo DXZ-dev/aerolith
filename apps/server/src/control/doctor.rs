@@ -265,6 +265,29 @@ impl Control {
             }
         }
 
+        // --- devices that appear to use their own secure DNS
+        {
+            let snap = self.resolver.clients().snapshot();
+            let mut own: Vec<String> = snap
+                .iter()
+                .filter(|(_, c)| c.own_dns.iter().any(|p| *p != "Firefox secure-DNS check"))
+                .map(|(ip, c)| {
+                    let who: Vec<&str> = c.own_dns.iter().copied().filter(|p| *p != "Firefox secure-DNS check").collect();
+                    format!("{} ({})", self.label_for(*ip), who.join(", "))
+                })
+                .collect();
+            own.sort();
+            if !own.is_empty() {
+                out.push(f(
+                    "warn",
+                    "Devices",
+                    format!("{} device{} looked up a secure-DNS provider", own.len(), if own.len() == 1 { "" } else { "s" }),
+                    own.join("; "),
+                    Some("They are probably using that resolver instead of this server, so blocking and limits may not reach them. Turn off “Private DNS” (Android) or secure DNS in the browser, or add the DNS/VPN/proxy bypass list in Blocklist sources."),
+                ));
+            }
+        }
+
         // --- backups
         match super::backup::list(&self.data_dir).first() {
             Some(b) if now - b.ts < 3 * 86_400 => out.push(f(
@@ -323,6 +346,45 @@ impl Control {
             "Everything measured looks healthy".to_string()
         };
         json!({ "summary": summary, "bad": bad, "warn": warn, "findings": fs, "alerts": alerts::recent(None, 20), "anomalies": alerts::recent_anomalies() })
+    }
+
+    /// The report as plain text for a message.
+    pub(super) fn report_text(&self, days: i64) -> String {
+        let r = self.report_view(days);
+        let n = |k: &str| r[k].as_i64().unwrap_or(0);
+        let mut t = format!(
+            "Last {} days: {} lookups, {} blocked{}, {} answered from cache{}.\n",
+            r["days"],
+            n("queries"),
+            n("blocked"),
+            r["blocked_share"].as_f64().map(|p| format!(" ({p}%)")).unwrap_or_default(),
+            n("cache_hits"),
+            r["cache_share"].as_f64().map(|p| format!(" ({p}%)")).unwrap_or_default(),
+        );
+        if n("queries") == 0 {
+            t.push_str("No statistics are stored for this period yet.\n");
+        }
+        if let Some(d) = r["devices_since_start"].as_array().filter(|d| !d.is_empty()) {
+            t.push_str("Busiest devices since the service started: ");
+            t.push_str(
+                &d.iter()
+                    .take(3)
+                    .map(|x| format!("{} ({})", x["name"].as_str().unwrap_or("?"), x["queries"]))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            t.push_str(".\n");
+        }
+        match r["things_to_improve"].as_array() {
+            Some(a) if !a.is_empty() => {
+                t.push_str("To look at:\n");
+                for x in a.iter().take(5) {
+                    t.push_str(&format!("- {}\n", x["title"].as_str().unwrap_or("")));
+                }
+            }
+            _ => t.push_str("Nothing needs attention.\n"),
+        }
+        t
     }
 
     fn report_view(&self, days: i64) -> Value {

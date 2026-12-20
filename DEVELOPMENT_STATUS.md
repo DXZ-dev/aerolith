@@ -32,6 +32,7 @@ CI: fmt + clippy + 35 tests on ubuntu; `linux-install` job installs, queries wit
 logs in, reconfigures, upgrades, rejects a tampered archive and purges.
 
 ## Not done / known limitations
+- 2026-12-20 batch (pause, presets, device filter, threat set, secure-DNS and generated-name detection, weekly report, server sync): tested end to end on the VM with temporary instances. Not done: per-device traffic bytes (needs gateway mode or router counters), OpenWrt build, publicly trusted certificates, real game-server ping, mobile app. A newly-registered-domains list was not added because no verified source URL exists.
 - Automatic profiles (2026-12-20): activity is inferred from DNS lookups of known services (10-minute window, 3+ lookups); it cannot see traffic, and only the built-in service list is recognised. Blocking affects new lookups only.
 - Releases up to v0.1.4 are **drafts**; 0.1.5 was pushed on 2026-12-20 (owner authorised); no 0.1.5 release yet.
 - TLS is self-signed or admin-provided (no ACME). Releases verified by checksum only (no signatures).

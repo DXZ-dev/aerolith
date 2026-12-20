@@ -429,3 +429,49 @@ async fn survives_random_and_mutated_packets() {
     let ok = ask_udp(server.udp_addrs[0], &query("still.example.com.", RecordType::A)).await;
     assert_eq!(ok.response_code(), ResponseCode::NoError, "the server still answers after garbage");
 }
+
+#[tokio::test]
+async fn pause_and_per_device_filter() {
+    let (up, _hits) = upstream(Mode::Answer).await;
+    let (_srv, r) = start(&config(&[up]), "ads.example\n").await;
+    let dev: std::net::IpAddr = "192.168.7.7".parse().unwrap();
+    let other: std::net::IpAddr = "192.168.7.8".parse().unwrap();
+    let ask = |ip: std::net::IpAddr, name: &str| {
+        let wire = query(name, RecordType::A).to_vec().unwrap();
+        let r = &r;
+        async move { r.handle_bytes_from(&wire, ip).await.map(|(m, _)| a_of(&m)) }
+    };
+    // Blocked by the list for everyone…
+    assert_eq!(ask(dev, "ads.example.").await.unwrap(), vec![Ipv4Addr::UNSPECIFIED]);
+    // …except a device that skips the blocklists.
+    r.set_filter_off([dev].into());
+    assert_ne!(ask(dev, "ads.example.").await.unwrap(), vec![Ipv4Addr::UNSPECIFIED]);
+    assert_eq!(ask(other, "ads.example.").await.unwrap(), vec![Ipv4Addr::UNSPECIFIED]);
+    // A paused device cannot look anything up; another one can.
+    let far = aerolith_core::journal::now_unix() + 600;
+    r.set_paused([(dev, far)].into(), 0);
+    assert_eq!(ask(dev, "example.test.").await.unwrap(), vec![Ipv4Addr::UNSPECIFIED]);
+    assert_ne!(ask(other, "example.test.").await.unwrap(), vec![Ipv4Addr::UNSPECIFIED]);
+    // Pausing everyone; the server itself (loopback) keeps working.
+    r.set_paused(Default::default(), far);
+    assert_eq!(ask(other, "example.test.").await.unwrap(), vec![Ipv4Addr::UNSPECIFIED]);
+    assert_ne!(
+        ask(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), "example.test.").await.unwrap(),
+        vec![Ipv4Addr::UNSPECIFIED]
+    );
+    // A pause that already ended does nothing.
+    r.set_paused([(dev, 1)].into(), 1);
+    assert_ne!(ask(dev, "example.test.").await.unwrap(), vec![Ipv4Addr::UNSPECIFIED]);
+}
+
+#[tokio::test]
+async fn browser_secure_dns_check_is_answered_with_nxdomain() {
+    let (up, hits) = upstream(Mode::Answer).await;
+    let (srv, r) = start(&config(&[up]), "").await;
+    let m = ask_udp(srv.udp_addrs[0], &query("use-application-dns.net.", RecordType::A)).await;
+    assert_eq!(m.response_code(), hickory_proto::op::ResponseCode::NXDomain);
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "never forwarded");
+    r.set_secure_dns_check(false);
+    let m = ask_udp(srv.udp_addrs[0], &query("use-application-dns.net.", RecordType::A)).await;
+    assert_ne!(m.response_code(), hickory_proto::op::ResponseCode::NXDomain);
+}

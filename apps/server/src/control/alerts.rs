@@ -245,7 +245,7 @@ impl Control {
                     &n.mac,
                     format!("New device on the network: {}", n.ip),
                     format!(
-                        "{} ({vendor}){}. If you do not recognise it, change your Wi-Fi password.",
+                        "{} ({vendor}){}. If you do not recognise it, change your Wi-Fi password. Name it in Devices so it is easy to spot next time.",
                         n.mac,
                         if random {
                             "; it uses a private (randomised) address, which phones do per network"
@@ -303,6 +303,7 @@ pub struct Minute {
     pub queries: u64,
     pub nxdomain: u64,
     pub new_names: u64,
+    pub dga: u64,
 }
 
 /// Returns why this minute is unusual, if it is. `baseline` is the device's usual queries a minute.
@@ -324,6 +325,15 @@ pub fn judge(m: Minute, baseline: Option<f64>) -> Option<(&'static str, String)>
             ),
         ));
     }
+    if m.dga >= 15 {
+        return Some((
+            "many machine-generated names",
+            format!(
+                "{} names that do not exist and look machine-generated in one minute, a pattern some malware uses to find its server",
+                m.dga
+            ),
+        ));
+    }
     if m.new_names >= 300 {
         return Some((
             "flood of new names",
@@ -338,11 +348,38 @@ struct Prev {
     q: u64,
     nx: u64,
     newn: u64,
+    dga: u64,
     baseline: Option<f64>,
     samples: u32,
 }
 
 impl Control {
+    /// Sends the weekly report once, on Monday from 09:00 (the server's local time), if it is turned on.
+    async fn maybe_weekly_report(&self) {
+        let now = now_unix();
+        let (wd, min) = super::local_weekday_minute(now);
+        let week = (now / 86_400 + 3) / 7;
+        let due = {
+            let s = self.settings.lock();
+            s.alerts.as_ref().is_some_and(|a| a.events.iter().any(|e| e == "weekly_report"))
+                && wd == 0
+                && min >= 9 * 60
+                && s.last_report_week != Some(week)
+        };
+        if !due {
+            return;
+        }
+        let text = self.report_text(7);
+        self.alert("weekly_report", "week", "Your network this week".to_string(), text)
+            .await;
+        let _op = self.ops.lock().await;
+        let mut next = self.settings.lock().clone();
+        next.last_report_week = Some(week);
+        if next.save(&self.data_dir).is_ok() {
+            *self.settings.lock() = next;
+        }
+    }
+
     async fn watch_behaviour(&self, prev: &mut HashMap<IpAddr, Prev>) {
         for (ip, c) in self.resolver.clients().snapshot() {
             let p = prev.entry(ip).or_default();
@@ -350,9 +387,10 @@ impl Control {
                 queries: c.queries.saturating_sub(p.q),
                 nxdomain: c.nxdomain.saturating_sub(p.nx),
                 new_names: c.new_names.saturating_sub(p.newn),
+                dga: c.dga_like.saturating_sub(p.dga),
             };
             let had_baseline = p.samples >= 10;
-            (p.q, p.nx, p.newn) = (c.queries, c.nxdomain, c.new_names);
+            (p.q, p.nx, p.newn, p.dga) = (c.queries, c.nxdomain, c.new_names, c.dga_like);
             if p.samples > 0 || m.queries > 0 {
                 if let Some((what, detail)) = judge(m, had_baseline.then_some(p.baseline).flatten()) {
                     let device = self.label_for(ip);
@@ -445,6 +483,7 @@ pub(super) fn spawn(ctl: Ctl) -> tokio::task::JoinHandle<()> {
             if n % 2 == 0 {
                 ctl.watch_devices().await;
                 ctl.watch_behaviour(&mut prev).await;
+                ctl.maybe_weekly_report().await;
             }
         }
     })
@@ -477,6 +516,7 @@ mod tests {
             queries: 40,
             nxdomain: 2,
             new_names: 10,
+            dga: 0,
         };
         assert!(judge(calm, Some(35.0)).is_none());
         assert!(
@@ -492,7 +532,8 @@ mod tests {
                 Minute {
                     queries: 120,
                     nxdomain: 90,
-                    new_names: 20
+                    new_names: 20,
+                    dga: 0,
                 },
                 None
             )
@@ -504,7 +545,8 @@ mod tests {
                 Minute {
                     queries: 30,
                     nxdomain: 25,
-                    new_names: 5
+                    new_names: 5,
+                    dga: 0,
                 },
                 None
             )
@@ -515,11 +557,31 @@ mod tests {
             Minute {
                 queries: 400,
                 nxdomain: 10,
-                new_names: 350
+                new_names: 350,
+                dga: 0,
             },
             Some(300.0)
         )
         .is_some());
+    }
+
+    #[test]
+    fn flags_bursts_of_generated_names() {
+        let m = Minute {
+            queries: 40,
+            dga: 20,
+            ..Default::default()
+        };
+        assert_eq!(judge(m, None).map(|j| j.0), Some("many machine-generated names"));
+        assert!(judge(
+            Minute {
+                queries: 40,
+                dga: 3,
+                ..Default::default()
+            },
+            None
+        )
+        .is_none());
     }
 
     #[test]

@@ -65,6 +65,16 @@ pub struct Settings {
     pub known_devices: Vec<String>,
     /// Rules that change what is blocked while a device is doing something (see [`AutoProfile`]).
     pub auto_profiles: Vec<AutoProfile>,
+    /// Internet paused until a Unix time, by device key (MAC or IP); `*` pauses everyone.
+    pub pauses: std::collections::BTreeMap<String, i64>,
+    /// Devices (MAC or IP) that skip the blocklists.
+    pub filter_off: Vec<String>,
+    /// Answer Firefox's secure-DNS check with "does not exist" so it keeps using this server (default: on).
+    pub secure_dns_check: Option<bool>,
+    /// Week (days since 1970 ÷ 7) of the last weekly report sent, so it goes out once.
+    pub last_report_week: Option<i64>,
+    /// This server mirrors the shared settings of another AEROLITH server (see [`SyncCfg`]).
+    pub sync: Option<SyncCfg>,
 }
 
 /// Where alerts go and which events send one.
@@ -74,7 +84,7 @@ pub struct Alerts {
     pub telegram_token: Option<String>,
     pub telegram_chat: Option<String>,
     pub webhook_url: Option<String>,
-    /// dns_down, dns_recovered, list_failed, new_device, anomaly, backup_failed
+    /// dns_down, dns_recovered, list_failed, new_device, anomaly, backup_failed, weekly_report
     pub events: Vec<String>,
 }
 
@@ -132,7 +142,15 @@ impl AutoProfile {
     }
 }
 
-pub const ALERT_EVENTS: [&str; 6] = ["dns_down", "dns_recovered", "list_failed", "new_device", "anomaly", "backup_failed"];
+pub const ALERT_EVENTS: [&str; 7] = [
+    "dns_down",
+    "dns_recovered",
+    "list_failed",
+    "new_device",
+    "anomaly",
+    "backup_failed",
+    "weekly_report",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -212,6 +230,116 @@ impl Schedule {
     }
 }
 
+/// Follow another AEROLITH server: its rules, lists, names and profiles replace this server's.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SyncCfg {
+    /// `https://192.168.1.10:8053` of the main server (a private address).
+    pub primary_url: String,
+    /// A read-only API token created on the main server.
+    pub token: String,
+    pub every_min: u32,
+}
+
+/// What is shared between servers. Hardware-specific choices (cache profile, listen addresses,
+/// resolvers), secrets (alert channels, tokens) and local state (known devices, pauses) are not.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct SyncExport {
+    /// (name, url, enabled)
+    pub lists: Vec<(String, String, bool)>,
+    pub rules: Vec<UserRule>,
+    pub custom_rules: String,
+    pub rewrites: Vec<Rewrite>,
+    pub forwards: Vec<Forward>,
+    pub device_policies: std::collections::BTreeMap<String, DevicePolicy>,
+    pub device_names: std::collections::BTreeMap<String, String>,
+    pub auto_profiles: Vec<AutoProfile>,
+    pub filter_off: Vec<String>,
+    pub safe_search: Option<bool>,
+    pub block_mode: Option<String>,
+    pub rate_limit_qps: Option<u32>,
+    pub secure_dns_check: Option<bool>,
+}
+
+impl Settings {
+    pub fn export_shared(&self) -> SyncExport {
+        SyncExport {
+            lists: self.lists.iter().map(|l| (l.name.clone(), l.url.clone(), l.enabled)).collect(),
+            rules: self.rules.clone(),
+            custom_rules: self.custom_rules.clone(),
+            rewrites: self.rewrites.clone(),
+            forwards: self.forwards.clone(),
+            device_policies: self.device_policies.clone(),
+            device_names: self.device_names.clone(),
+            auto_profiles: self.auto_profiles.clone(),
+            filter_off: self.filter_off.clone(),
+            safe_search: self.safe_search,
+            block_mode: self.block_mode.clone(),
+            rate_limit_qps: self.rate_limit_qps,
+            secure_dns_check: self.secure_dns_check,
+        }
+    }
+
+    /// Replaces the shared part with `e`. Lists already here keep their downloaded copy.
+    pub fn import_shared(&mut self, e: SyncExport) {
+        let old = std::mem::take(&mut self.lists);
+        self.lists = e
+            .lists
+            .into_iter()
+            .map(|(name, url, enabled)| match old.iter().find(|l| l.url == url) {
+                Some(l) => RemoteList {
+                    name,
+                    enabled,
+                    ..l.clone()
+                },
+                None => RemoteList {
+                    id: format!("{:08x}", rand_id(&url)),
+                    name,
+                    url,
+                    enabled,
+                    updated_unix: None,
+                    last_attempt_unix: None,
+                    rules: None,
+                    last_error: None,
+                },
+            })
+            .collect();
+        self.rules = e.rules;
+        self.custom_rules = e.custom_rules;
+        self.rewrites = e.rewrites;
+        self.forwards = e.forwards;
+        self.device_policies = e.device_policies;
+        self.device_names = e.device_names;
+        self.auto_profiles = e.auto_profiles;
+        self.filter_off = e.filter_off;
+        self.safe_search = e.safe_search;
+        self.block_mode = e.block_mode;
+        self.rate_limit_qps = e.rate_limit_qps;
+        self.secure_dns_check = e.secure_dns_check;
+    }
+}
+
+/// `https://host[:port]` with nothing else (no path, query or credentials).
+fn reqwest_free_url_ok(u: &str) -> bool {
+    let Some(rest) = u.strip_prefix("https://") else { return false };
+    !rest.is_empty() && !rest.contains(['/', '?', '#', '@', ' ']) && rest.len() < 100
+}
+
+fn rand_id(seed: &str) -> u32 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    seed.hash(&mut h);
+    std::time::SystemTime::now().hash(&mut h);
+    h.finish() as u32
+}
+
+/// A device key: a MAC address (`aa:bb:cc:dd:ee:ff`) or an IP address.
+pub fn valid_device_key(k: &str) -> bool {
+    k.parse::<std::net::IpAddr>().is_ok()
+        || (k.len() == 17 && k.split(':').count() == 6 && k.chars().all(|c| c.is_ascii_hexdigit() || c == ':'))
+}
+
 /// Categories the service list knows.
 pub const POLICY_CATEGORIES: [&str; 5] = ["gaming", "streaming", "downloads", "social", "video"];
 
@@ -282,6 +410,9 @@ impl Settings {
             Some(m) => m == "nxdomain",
             None => base.dns.block_mode == crate::config::BlockMode::Nxdomain,
         }
+    }
+    pub fn secure_dns_check_on(&self) -> bool {
+        self.secure_dns_check.unwrap_or(true)
     }
     pub fn rate_limit(&self) -> u32 {
         self.rate_limit_qps.unwrap_or(1000)
@@ -435,6 +566,32 @@ impl Settings {
             {
                 return Err(Error::Config("the Telegram token or chat id is not valid".into()));
             }
+        }
+        if let Some(s) = &self.sync {
+            let ok = reqwest_free_url_ok(&s.primary_url);
+            if !ok
+                || s.token.is_empty()
+                || s.token.len() > 200
+                || s.token.contains(char::is_whitespace)
+                || !(1..=1440).contains(&s.every_min)
+            {
+                return Err(Error::Config(
+                    "sync needs the main server's https address, a token and 1 to 1440 minutes".into(),
+                ));
+            }
+        }
+        if self.pauses.len() > 512 || self.filter_off.len() > 256 {
+            return Err(Error::Config("too many paused or unfiltered devices".into()));
+        }
+        for k in self.pauses.keys().chain(self.filter_off.iter()) {
+            if !valid_device_key(k) && k != "*" {
+                return Err(Error::Config(format!("“{k}” is not a device (MAC or IP address)")));
+            }
+        }
+        if self.filter_off.iter().any(|k| k == "*") {
+            return Err(Error::Config(
+                "the blocklists cannot be turned off for everyone here; turn the filter off instead".into(),
+            ));
         }
         if self.auto_profiles.len() > 20 {
             return Err(Error::Config("at most 20 automatic profiles".into()));

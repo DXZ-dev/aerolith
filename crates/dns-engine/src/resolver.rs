@@ -66,6 +66,13 @@ pub struct Resolver {
     local: RwLock<Arc<crate::local::LocalDns>>,
     /// Per-device blocking of service categories, by client address (refreshed by the server).
     policies: RwLock<std::collections::HashMap<std::net::IpAddr, ClientPolicy>>,
+    /// Devices whose internet is paused until a Unix time, and the same for everyone (0 = not paused).
+    paused: RwLock<std::collections::HashMap<std::net::IpAddr, i64>>,
+    pause_all_until: std::sync::atomic::AtomicI64,
+    /// Answer the browser secure-DNS check name with NXDOMAIN (see [`CANARY`]).
+    canary: std::sync::atomic::AtomicBool,
+    /// Devices that skip the blocklists (their own limits still apply).
+    filter_off: RwLock<std::collections::HashSet<std::net::IpAddr>>,
     /// true = answer blocked names with NXDOMAIN, false = with 0.0.0.0 / ::
     nx_block: std::sync::atomic::AtomicBool,
     block_ttl: u32,
@@ -84,6 +91,9 @@ pub struct ClientPolicy {
     /// them itself, for example when an automatic profile ends).
     pub also: Vec<crate::clients::Category>,
 }
+
+/// The name browsers look up to learn whether the network wants them to leave secure DNS off.
+pub const CANARY: &str = "use-application-dns.net";
 
 /// Outcome of handling one request, for logging/statistics by the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +117,10 @@ impl Resolver {
             qlog: Default::default(),
             local: Default::default(),
             policies: Default::default(),
+            paused: Default::default(),
+            pause_all_until: std::sync::atomic::AtomicI64::new(0),
+            canary: std::sync::atomic::AtomicBool::new(true),
+            filter_off: Default::default(),
             nx_block: std::sync::atomic::AtomicBool::new(cfg.dns.block_mode == BlockMode::Nxdomain),
             rate_limit: std::sync::atomic::AtomicU32::new(1000),
             buckets: Default::default(),
@@ -188,6 +202,28 @@ impl Resolver {
         *self.policies.write() = p;
     }
 
+    /// Pauses (per address, and for everyone when `all_until` is in the future). Loopback is never paused.
+    pub fn set_paused(&self, per_ip: std::collections::HashMap<std::net::IpAddr, i64>, all_until: i64) {
+        *self.paused.write() = per_ip;
+        self.pause_all_until.store(all_until, Ordering::Relaxed);
+    }
+
+    pub fn set_secure_dns_check(&self, on: bool) {
+        self.canary.store(on, Ordering::Relaxed);
+    }
+
+    /// Devices that do not go through the blocklists.
+    pub fn set_filter_off(&self, ips: std::collections::HashSet<std::net::IpAddr>) {
+        *self.filter_off.write() = ips;
+    }
+
+    fn is_paused(&self, client: std::net::IpAddr, now: i64) -> bool {
+        if client.is_loopback() {
+            return false;
+        }
+        self.pause_all_until.load(Ordering::Relaxed) > now || self.paused.read().get(&client).is_some_and(|u| *u > now)
+    }
+
     /// Whether `client` is not allowed to look up `name` because of its policy.
     fn policy_blocks(&self, client: std::net::IpAddr, name: &str) -> bool {
         let pol = self.policies.read();
@@ -212,8 +248,12 @@ impl Resolver {
             self.counters.rate_limited.fetch_add(1, Ordering::Relaxed);
             return None;
         }
-        let policy_hit = if self.policies.read().contains_key(&client) {
+        let paused = self.is_paused(client, aerolith_core::journal::now_unix());
+        let policy_hit = if paused || self.policies.read().contains_key(&client) {
             Message::from_vec(wire).ok().and_then(|req| {
+                if paused {
+                    return Some(req);
+                }
                 let name = req.queries().first()?.name().to_ascii().trim_end_matches('.').to_ascii_lowercase();
                 self.policy_blocks(client, &name).then_some(req)
             })
@@ -229,7 +269,10 @@ impl Resolver {
                     Outcome::Blocked,
                 ))
             }
-            None => self.handle_bytes(wire).await,
+            None => {
+                let skip = self.filter_off.read().contains(&client);
+                self.handle_bytes_opts(wire, skip).await
+            }
         };
         if let Some((resp, outcome)) = &r {
             if !matches!(outcome, Outcome::Rejected) {
@@ -282,6 +325,7 @@ impl Resolver {
                 filter_engine::RuleOrigin::List { list, .. } => format!("{}: {}", list, because.rule),
                 _ => format!("your rule: {}", because.rule),
             },
+            _ if name == CANARY => "secure-DNS check answered “does not exist”".to_string(),
             _ => "device limit".to_string(),
         }
     }
@@ -292,8 +336,12 @@ impl Resolver {
 
     /// Handle a raw request. Returns `None` when the packet must be dropped silently.
     pub async fn handle_bytes(&self, wire: &[u8]) -> Option<(Message, Outcome)> {
+        self.handle_bytes_opts(wire, false).await
+    }
+
+    async fn handle_bytes_opts(&self, wire: &[u8], skip_filter: bool) -> Option<(Message, Outcome)> {
         match Message::from_vec(wire) {
-            Ok(req) => Some(self.handle(&req).await),
+            Ok(req) => Some(self.handle_d(&req, 0, skip_filter).await),
             Err(_) => {
                 self.counters.malformed.fetch_add(1, Ordering::Relaxed);
                 // Reply FORMERR only when a header is present (otherwise we cannot address the reply).
@@ -308,11 +356,11 @@ impl Resolver {
     }
 
     pub async fn handle(&self, req: &Message) -> (Message, Outcome) {
-        self.handle_d(req, 0).await
+        self.handle_d(req, 0, false).await
     }
 
     /// `depth` counts aliases followed inside this request (a rewrite to a name that is rewritten...).
-    async fn handle_d(&self, req: &Message, depth: u8) -> (Message, Outcome) {
+    async fn handle_d(&self, req: &Message, depth: u8, skip_filter: bool) -> (Message, Outcome) {
         if depth == 0 {
             self.counters.queries.fetch_add(1, Ordering::Relaxed);
         }
@@ -327,11 +375,16 @@ impl Resolver {
         };
         let name = q.name().to_ascii().trim_end_matches('.').to_ascii_lowercase();
 
+        // Firefox asks this name before turning on its own secure DNS; "does not exist" tells it not to.
+        if name == CANARY && self.canary.load(Ordering::Relaxed) {
+            return (response_for(req, ResponseCode::NXDomain), Outcome::Blocked);
+        }
+
         let local = self.local.read().clone();
         if !local.is_empty() {
             if let Some(found) = local.lookup(&name) {
                 match found {
-                    crate::local::Local::Rewrite(t) => return self.answer_local(req, q, t, depth).await,
+                    crate::local::Local::Rewrite(t) => return self.answer_local(req, q, t, depth, skip_filter).await,
                     crate::local::Local::Forward(server) => {
                         let mut up = req.clone();
                         up.set_id(rand::random());
@@ -352,7 +405,7 @@ impl Resolver {
             }
         }
 
-        if self.filter_enabled {
+        if self.filter_enabled && !skip_filter {
             if let Decision::Block { because } = self.filter.read().decide(&name) {
                 self.counters.blocked.fetch_add(1, Ordering::Relaxed);
                 tracing::debug!(%name, rule = %because.rule, "blocked");
@@ -439,7 +492,14 @@ impl Resolver {
     }
 
     /// Answer from a rewrite: an address, or an alias whose target is resolved normally.
-    async fn answer_local(&self, req: &Message, q: &hickory_proto::op::Query, t: &crate::local::Target, depth: u8) -> (Message, Outcome) {
+    async fn answer_local(
+        &self,
+        req: &Message,
+        q: &hickory_proto::op::Query,
+        t: &crate::local::Target,
+        depth: u8,
+        skip_filter: bool,
+    ) -> (Message, Outcome) {
         use hickory_proto::rr::rdata::{A, AAAA, CNAME};
         use hickory_proto::rr::{Name, RData, Record, RecordType};
         const TTL: u32 = 60;
@@ -473,7 +533,7 @@ impl Resolver {
                         .set_op_code(OpCode::Query)
                         .set_recursion_desired(true)
                         .add_query(hickory_proto::op::Query::query(tname, qt));
-                    let (resp, _) = Box::pin(self.handle_d(&r2, depth + 1)).await;
+                    let (resp, _) = Box::pin(self.handle_d(&r2, depth + 1, skip_filter)).await;
                     if resp.response_code() != ResponseCode::NoError {
                         return (response_for(req, resp.response_code()), Outcome::Failed);
                     }

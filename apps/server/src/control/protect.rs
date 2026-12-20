@@ -10,6 +10,7 @@ use serde_json::json;
 struct Body {
     block_mode: Option<String>,
     rate_limit_qps: Option<u32>,
+    secure_dns_check: Option<bool>,
 }
 
 impl Control {
@@ -17,11 +18,12 @@ impl Control {
         let s = self.settings.lock();
         self.resolver.set_block_mode(s.nx_block(&self.base));
         self.resolver.set_rate_limit(s.rate_limit());
+        self.resolver.set_secure_dns_check(s.secure_dns_check_on());
     }
 
     fn protect_view(&self) -> serde_json::Value {
         let s = self.settings.lock();
-        json!({ "block_mode": if s.nx_block(&self.base) { "nxdomain" } else { "null_ip" }, "rate_limit_qps": s.rate_limit(), "rate_limited": self.resolver.stats().rate_limited })
+        json!({ "block_mode": if s.nx_block(&self.base) { "nxdomain" } else { "null_ip" }, "rate_limit_qps": s.rate_limit(), "secure_dns_check": s.secure_dns_check_on(), "rate_limited": self.resolver.stats().rate_limited })
     }
 
     async fn set_protect(&self, b: Body) -> Result<serde_json::Value, ApiError> {
@@ -37,6 +39,9 @@ impl Control {
                 return Err(bad("block mode must be null_ip or nxdomain"));
             }
             next.block_mode = Some(m);
+        }
+        if let Some(c) = b.secure_dns_check {
+            next.secure_dns_check = Some(c);
         }
         if let Some(q) = b.rate_limit_qps {
             next.rate_limit_qps = Some(q);

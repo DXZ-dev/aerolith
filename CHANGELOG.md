@@ -3,6 +3,9 @@ Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
 ### Added
+- Everyday controls: pause the internet for one device or everyone, ready-made device profiles (bedtime, school hours, work focus, guest), and skipping the blocklists for one device.
+- One-click threat protection (phishing, scams, malware, abused TLDs); detection of devices using their own secure DNS and of bursts of machine-generated names; Firefox secure-DNS check answered so it keeps using this network's DNS.
+- Weekly report by Telegram/webhook (Mondays 09:00, opt-in); two servers can follow one main server (shared rules, lists, names, limits and profiles).
 - Automatic profiles: each device shows what it is doing now (gaming, streaming, videos, social, downloading, browsing, idle) from its recent DNS lookups, and rules can block categories while it happens (for example, pause downloads elsewhere while someone games). Starts and ends are journaled. Telegram added to the known services.
 - Glass interface: translucent blurred panels over an animated depth background, smoother interactions, Ctrl+K screen search; respects reduced motion.
 - Query log (memory or disk, retention and privacy choices), Local DNS (names, wildcards, forwards, safe search), regex rules and categorised blocklists.

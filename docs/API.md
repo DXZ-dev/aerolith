@@ -56,6 +56,11 @@ measured are `null`, never invented. Every change made through the API is record
 | GET/POST | `/auth/2fa`, `/auth/2fa/begin`, `/enable`, `/disable` | Two-factor codes |
 | GET/POST/DELETE | `/tokens`, `/tokens/{id}` | API tokens (`aer_…`, scope read or admin); not manageable with a token |
 | POST | `/qr` | `{text}` → `{svg}` |
+| GET | `/family` | Device profile presets, current pauses and devices without blocklists |
+| POST | `/pause`, `/resume` | Pause or resume the internet for one device (`key`) or everyone |
+| PUT | `/devices/filter` | Skip the blocklists for one device; POST `/devices/preset` applies a ready-made profile |
+| GET/POST | `/threat-protection` | Status and one-click enable of the threat lists |
+| GET/PUT | `/sync`, GET `/sync/export`, POST `/sync/now` | Follow another AEROLITH server (read-only token) |
 | GET/PUT | `/auto-profiles` | Automatic profiles: rules, the ones active now, templates (PUT replaces the list). `/devices` also carries each device's `activity` |
 | GET/PUT | `/alerts` | Alert channels and events (secrets never returned); POST `/alerts/test` |
 | GET | `/anomalies` | Unusual device behaviour seen recently |

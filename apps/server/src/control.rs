@@ -25,6 +25,14 @@ const MAX_LIST_BYTES: usize = 64 * 1024 * 1024;
 const LIST_REFRESH_SECS: i64 = 24 * 3600;
 
 /// Well-known public blocklists offered in the interface. Adding one downloads it on the spot.
+/// The lists the one-click threat protection turns on (names in [`CATALOG`]).
+pub const THREAT_SET: &[&str] = &[
+    "Phishing Army",
+    "HaGeZi Threat Intelligence",
+    "HaGeZi Fake (scam shops and sites)",
+    "HaGeZi Spam TLDs",
+];
+
 pub const CATALOG: &[(&str, &str, &str, bool, &str)] = &[
     (
         "DNS ads and trackers filter",
@@ -67,6 +75,13 @@ pub const CATALOG: &[(&str, &str, &str, bool, &str)] = &[
         "Known phishing domains",
         false,
         "phishing",
+    ),
+    (
+        "HaGeZi Spam TLDs",
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/spam-tlds-adblock.txt",
+        "Top-level domains that are mostly used for spam and abuse",
+        false,
+        "malware",
     ),
     (
         "HaGeZi Fake (scam shops and sites)",
@@ -1505,6 +1520,18 @@ impl Control {
                     _ if ip.is_loopback() || own.contains(&ip) => (Some("This server".to_string()), Some("aerolith")),
                     _ => (None, None),
                 };
+                let policy = {
+                    let st = self.settings.lock();
+                    st.device_policies.get(&key).or(st.device_policies.get(&ip.to_string())).filter(|p| p.until_unix.is_none_or(|u| u > now)).cloned()
+                };
+                let (paused_until, blocklists_off) = {
+                    let st = self.settings.lock();
+                    let ipk = ip.to_string();
+                    (
+                        st.pauses.get(&key).or(st.pauses.get(&ipk)).or(st.pauses.get("*")).copied().filter(|u| *u > now),
+                        st.filter_off.contains(&key) || st.filter_off.contains(&ipk),
+                    )
+                };
                 let ven = mac.as_deref().and_then(crate::insight::vendor);
                 let svc_names: Vec<&str> = c.map(|c| c.services.keys().copied().collect()).unwrap_or_default();
                 let cat = if gw.as_ref().is_some_and(|(g, _)| IpAddr::V4(*g) == ip) {
@@ -1533,12 +1560,17 @@ impl Control {
                     "name": name,
                     "name_source": source,
                     "vendor": ven.map(|v| v.0),
+                    "suggested_name": if name.is_none() { ven.map(|v| format!("{} {}", v.0, cat.map(|c| c.0).unwrap_or("device"))) } else { None },
                     "category": cat.map(|c| c.0),
                     "category_basis": cat.map(|c| c.1),
                     "is_router": gw.as_ref().is_some_and(|(g, _)| IpAddr::V4(*g) == ip),
-                    "policy": self.settings.lock().device_policies.get(&key).filter(|p| p.until_unix.is_none_or(|u| u > now)),
+                    "policy": policy,
                     "uses_aerolith": c.is_some(),
                     "activity": auto::describe(c, now),
+                    "own_dns": c.map(|c| c.own_dns.clone()).unwrap_or_default(),
+                    "paused_until": paused_until,
+                    "blocklists_off": blocklists_off,
+                    "generated_names": c.map(|c| c.dga_like),
                     "queries": c.map(|c| c.queries),
                     "blocked": c.map(|c| c.blocked),
                     "first_seen_unix": c.map(|c| c.first_seen_unix),
@@ -1802,11 +1834,13 @@ mod alerts;
 mod auto;
 pub mod backup;
 mod doctor;
+mod family;
 mod games;
 mod local;
 mod metrics;
 mod protect;
 mod qlog;
+mod sync;
 
 type Ctl = Arc<Control>;
 
@@ -2024,6 +2058,8 @@ pub fn routes(ctl: Ctl, app: shared_api::AppState) -> Router {
         .merge(games::routes())
         .merge(alerts::routes())
         .merge(auto::routes())
+        .merge(family::routes())
+        .merge(sync::routes())
         .merge(doctor::routes())
         .merge(metrics::routes())
         .merge(protect::routes())
@@ -2082,6 +2118,7 @@ pub fn spawn_background(ctl: Ctl) -> Vec<tokio::task::JoinHandle<()>> {
             c2.expire_pilot().await;
             c2.expire_policies();
             c2.refresh_policies();
+            c2.apply_family();
         }
     });
     let a = tokio::spawn(async move {
@@ -2095,13 +2132,15 @@ pub fn spawn_background(ctl: Ctl) -> Vec<tokio::task::JoinHandle<()>> {
         }
     });
     ctl3.apply_local();
+    ctl3.apply_family();
     ctl3.apply_protect();
     let al = alerts::spawn(ctl3.clone());
     let au = auto::spawn(ctl3.clone());
+    let sy = sync::spawn(ctl3.clone());
     let gm = games::spawn(ctl3.clone());
     let bk = backup::spawn(ctl3.clone());
     let ql = qlog::spawn(ctl3.clone());
-    vec![t, a, e, netcheck, ql, bk, gm, al, au, crate::health::HealthState::spawn(ctl3)]
+    vec![t, a, e, netcheck, ql, bk, gm, al, au, sy, crate::health::HealthState::spawn(ctl3)]
 }
 
 /// Updates lists that were never downloaded or are older than a day; checks hourly.
