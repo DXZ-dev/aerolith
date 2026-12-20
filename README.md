@@ -1,8 +1,30 @@
 <p align="center"><img src="docs/assets/logo.svg" alt="AEROLITH logo" width="96"></p>
 
 <h1 align="center">AEROLITH</h1>
+
+<p align="center">
+  <a href="https://github.com/DXZ-dev/aerolith/actions"><img alt="CI" src="https://github.com/DXZ-dev/aerolith/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/DXZ-dev/aerolith/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/DXZ-dev/aerolith?include_prereleases"></a>
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Debian%20%7C%20Ubuntu-informational">
+  <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-orange">
+</p>
 <p align="center">Network intelligence and DNS protection for your home or office network.<br>
 One small Linux server that blocks ads and trackers for every device, watches the health of your connection and tells you in plain words what is wrong.</p>
+
+<p align="center"><img src="docs/assets/overview.png" alt="AEROLITH overview: network quality, latency, internet speed, services and the network scan" width="900"></p>
+<p align="center"><sub>The Overview, with real measurements from a test server. Every card can be moved, resized or hidden.</sub></p>
+
+## How it works
+```
+  your devices ──► AEROLITH (DNS) ──► blocklists / your rules / per-device limits
+                         │                   │
+                         │ allowed           └─► blocked: the name does not resolve
+                         ▼
+                  cache (prefetch) ──► fastest encrypted resolver (DoT / DoH)
+```
+Devices ask AEROLITH "what is the address of this name?" before they connect. AEROLITH answers from its cache, blocks what
+you chose to block, or asks the fastest healthy resolver. It sees DNS, not the traffic itself, so it makes connections start
+sooner, removes unwanted ones and tells you what is wrong; it does not make your line faster.
 
 ## Install (Ubuntu 22.04+, Debian 12+; x86_64 and aarch64)
 Paste this in a terminal. It downloads the latest release, verifies its SHA-256 checksum, creates the service user, writes the
@@ -28,6 +50,14 @@ Read the script first if you prefer: [installers/linux/install.sh](installers/li
 
 Everything shown is measured on your network; what has not been measured says so. The list of features and their limits is in
 [docs/CAPABILITIES.md](docs/CAPABILITIES.md).
+
+## A look inside
+| | |
+|---|---|
+| <img src="docs/assets/dns-intelligence.png" alt="DNS Intelligence"> **DNS Intelligence.** Resolvers measured on their own, the best one first, failover, encrypted DNS. | <img src="docs/assets/network-doctor.png" alt="Network doctor"> **Network doctor.** Findings with evidence and plain advice, plus a 7-day report. |
+
+Also: devices and profiles (automatic profiles by activity, pause, bedtime), query log, local DNS, blocklist sources, cache,
+games and streaming quality, backups, alerts, a network scan with suggestions, and a Spanish/English interface.
 
 ## What AEROLITH does not claim
 DNS optimisation speeds up name resolution and can influence CDN endpoint choice. It does **not** lower the ping of an established game
