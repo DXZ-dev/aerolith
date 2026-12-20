@@ -252,7 +252,7 @@ pub struct RouterCfg {
     /// Short id used in the API (letters, digits, dashes).
     pub id: String,
     pub name: String,
-    /// `mikrotik` (RouterOS 7 REST API).
+    /// `mikrotik` (RouterOS 7 REST API), `openwrt` (ubus over HTTPS) or `snmp` (v2c, read-only community in `password`).
     pub kind: String,
     /// `https://192.168.88.1` (a private address; the certificate is usually self-signed).
     pub url: String,
@@ -261,7 +261,7 @@ pub struct RouterCfg {
     pub every_min: u32,
 }
 
-pub const ROUTER_KINDS: &[&str] = &["mikrotik"];
+pub const ROUTER_KINDS: &[&str] = &["mikrotik", "openwrt", "snmp"];
 
 /// What is shared between servers. Hardware-specific choices (cache profile, listen addresses,
 /// resolvers), secrets (alert channels, tokens) and local state (known devices, pauses) are not.
@@ -636,7 +636,13 @@ impl Settings {
                 || r.name.trim().is_empty()
                 || r.name.chars().count() > 60
                 || !ROUTER_KINDS.contains(&r.kind.as_str())
-                || !reqwest_free_url_ok(&r.url)
+                || !(if r.kind == "snmp" {
+                    r.url
+                        .strip_prefix("snmp://")
+                        .is_some_and(|h| !h.is_empty() && h.len() < 60 && !h.contains(['/', '?', '#', '@', ' ']))
+                } else {
+                    reqwest_free_url_ok(&r.url)
+                })
                 || r.user.is_empty()
                 || r.user.len() > 64
                 || r.password.is_empty()

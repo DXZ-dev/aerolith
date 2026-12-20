@@ -5,6 +5,9 @@
 //! What is read: model and load, interface counters (turned into rates), and the DHCP leases and
 //! ARP table, whose host names are offered as device names. The router must be on a private
 //! address; its certificate is usually self-signed, so it is accepted without a check on that link.
+mod openwrt;
+mod snmp;
+
 use super::{bad, ApiError, Control, Ctl};
 use aerolith_core::journal::now_unix;
 use aerolith_core::settings::{RouterCfg, ROUTER_KINDS};
@@ -107,21 +110,121 @@ pub struct Raw {
     pub arp: Vec<Value>,
 }
 
+/// Bits per second since the previous reading of this interface (`None` without one).
+fn rates(counters: &mut HashMap<String, (i64, u64, u64)>, name: &str, now: i64, rx: u64, tx: u64) -> (Option<f64>, Option<f64>) {
+    let r = match counters.get(name) {
+        // A counter that went down means the device restarted or the counter wrapped.
+        Some((t, prx, ptx)) if now > *t && rx >= *prx && tx >= *ptx => {
+            let dt = (now - *t) as f64;
+            (Some(((rx - prx) * 8) as f64 / dt), Some(((tx - ptx) * 8) as f64 / dt))
+        }
+        _ => (None, None),
+    };
+    counters.insert(name.to_string(), (now, rx, tx));
+    r
+}
+
+fn secs_text(s: u64) -> String {
+    format!("{}d{}h", s / 86400, s % 86400 / 3600)
+}
+
+/// What a read of any supported device returned.
+pub enum Reading {
+    Ros(Raw),
+    Snmp(snmp::Read),
+    Owrt(openwrt::Read),
+}
+
+pub fn build_any(r: &Reading, now: i64, counters: &mut HashMap<String, (i64, u64, u64)>) -> Snap {
+    match r {
+        Reading::Ros(raw) => build(raw, now, counters),
+        Reading::Snmp(x) => {
+            let interfaces = x
+                .ifaces
+                .iter()
+                .map(|i| {
+                    let (rx_bps, tx_bps) = rates(counters, &i.name, now, i.rx, i.tx);
+                    Iface {
+                        name: i.name.clone(),
+                        kind: "snmp".into(),
+                        running: i.up,
+                        disabled: i.admin_down,
+                        rx_bytes: i.rx,
+                        tx_bytes: i.tx,
+                        rx_bps: rx_bps.map(f64::round),
+                        tx_bps: tx_bps.map(f64::round),
+                    }
+                })
+                .collect();
+            Snap {
+                ts: now,
+                board: x.descr.clone(),
+                identity: x.name.clone(),
+                uptime: x.uptime_secs.map(secs_text),
+                interfaces,
+                arp_entries: x.arp,
+                ..Default::default()
+            }
+        }
+        Reading::Owrt(x) => {
+            let mut interfaces = vec![];
+            if let Some(m) = x.devices.as_object() {
+                let mut names: Vec<&String> = m.keys().collect();
+                names.sort();
+                for n in names {
+                    let d = &m[n];
+                    let st = &d["statistics"];
+                    let (rx, tx) = (st["rx_bytes"].as_u64().unwrap_or(0), st["tx_bytes"].as_u64().unwrap_or(0));
+                    let (rx_bps, tx_bps) = rates(counters, n, now, rx, tx);
+                    interfaces.push(Iface {
+                        name: n.clone(),
+                        kind: d["type"].as_str().unwrap_or("").to_string(),
+                        running: d["up"].as_bool().unwrap_or(false),
+                        disabled: false,
+                        rx_bytes: rx,
+                        tx_bytes: tx,
+                        rx_bps: rx_bps.map(f64::round),
+                        tx_bps: tx_bps.map(f64::round),
+                    });
+                }
+            }
+            let leases: Vec<Lease> = x
+                .leases
+                .iter()
+                .filter(|(ip, _, _)| ip.parse::<IpAddr>().is_ok())
+                .map(|(ip, mac, host)| Lease {
+                    ip: ip.clone(),
+                    mac: mac.clone(),
+                    host: host.clone().map(|h| h.chars().take(60).collect()),
+                    active: true,
+                })
+                .collect();
+            let load = x.info["load"][0].as_f64().map(|l| l / 65536.0);
+            Snap {
+                ts: now,
+                version: x.board["release"]["description"].as_str().map(str::to_string),
+                board: x.board["model"].as_str().map(str::to_string),
+                identity: x.board["hostname"].as_str().map(str::to_string),
+                uptime: x.info["uptime"].as_u64().map(secs_text),
+                // Load average over 1 minute, as a share of one core.
+                cpu_load: load.map(|l| ((l * 100.0).round() as u32).min(100)),
+                mem_free: x.info["memory"]["free"].as_u64(),
+                mem_total: x.info["memory"]["total"].as_u64(),
+                interfaces,
+                arp_entries: leases.len(),
+                leases,
+            }
+        }
+    }
+}
+
 /// Turns a raw reading into a snapshot, using the previous counters for the rates.
 pub fn build(raw: &Raw, now: i64, counters: &mut HashMap<String, (i64, u64, u64)>) -> Snap {
     let mut interfaces = vec![];
     for i in &raw.interfaces {
         let Some(name) = s_of(i, "name") else { continue };
         let (rx, tx) = (u_of(i, "rx-byte").unwrap_or(0), u_of(i, "tx-byte").unwrap_or(0));
-        let (rx_bps, tx_bps) = match counters.get(&name) {
-            // A counter that went down means the router restarted or the counter wrapped.
-            Some((t, prx, ptx)) if now > *t && rx >= *prx && tx >= *ptx => {
-                let dt = (now - *t) as f64;
-                (Some(((rx - prx) * 8) as f64 / dt), Some(((tx - ptx) * 8) as f64 / dt))
-            }
-            _ => (None, None),
-        };
-        counters.insert(name.clone(), (now, rx, tx));
+        let (rx_bps, tx_bps) = rates(counters, &name, now, rx, tx);
         interfaces.push(Iface {
             kind: s_of(i, "type").unwrap_or_default(),
             running: b_of(i, "running"),
@@ -206,6 +309,29 @@ pub async fn fetch(base: &str, user: &str, pass: &str) -> Result<Raw, String> {
     })
 }
 
+async fn read_device(cfg: &RouterCfg) -> Result<Reading, String> {
+    match cfg.kind.as_str() {
+        "snmp" => {
+            let addr = snmp_addr(&cfg.url).ok_or("give the device as snmp://<its private IP address>")?;
+            snmp::read(addr, &cfg.password).await.map(Reading::Snmp)
+        }
+        "openwrt" if private_url(&cfg.url) => openwrt::read(&cfg.url, &cfg.user, &cfg.password).await.map(Reading::Owrt),
+        "mikrotik" if private_url(&cfg.url) => fetch(&cfg.url, &cfg.user, &cfg.password).await.map(Reading::Ros),
+        _ => Err("the router must be given as https://<its private IP address>".into()),
+    }
+}
+
+/// `snmp://192.168.1.2[:161]` as a socket address, when the host is a private IP address.
+pub fn snmp_addr(url: &str) -> Option<std::net::SocketAddr> {
+    let rest = url.strip_prefix("snmp://")?;
+    let (host, port) = match rest.rsplit_once(':') {
+        Some((h, p)) if !h.ends_with(']') || h.starts_with('[') => (h, p.parse::<u16>().ok()?),
+        _ => (rest, 161),
+    };
+    let ip: IpAddr = host.trim_matches(['[', ']']).parse().ok()?;
+    crate::tls::is_private_client(ip).then(|| std::net::SocketAddr::new(ip, port))
+}
+
 fn private_url(url: &str) -> bool {
     reqwest::Url::parse(url)
         .ok()
@@ -225,16 +351,12 @@ impl Control {
             .cloned()
             .ok_or("no such router")?;
         store().lock().entries.entry(id.to_string()).or_default().last_try = now_unix();
-        let res = if private_url(&cfg.url) {
-            fetch(&cfg.url, &cfg.user, &cfg.password).await
-        } else {
-            Err("the router must be given as https://<its private IP address>".into())
-        };
+        let res = read_device(&cfg).await;
         let mut st = store().lock();
         match res {
             Ok(raw) => {
                 let e = st.entries.entry(id.to_string()).or_default();
-                let snap = build(&raw, now_unix(), &mut e.counters);
+                let snap = build_any(&raw, now_unix(), &mut e.counters);
                 e.snap = Some(snap.clone());
                 e.error = None;
                 // Names for the Devices screen: the host name each device told the router's DHCP server.
@@ -280,6 +402,18 @@ impl Control {
                 "/user add name=aerolith group=aerolith-read password=<choose a password>",
                 "/ip service set www-ssl address=<this server's address>/32"
             ],
+            "setup_openwrt": [
+                "opkg update && opkg install uhttpd-mod-ubus rpcd luci-mod-rpc",
+                "passwd aerolith   (first create the system user, e.g. with: echo 'aerolith:x:1100:1100::/:/bin/false' >> /etc/passwd)",
+                "echo '{\"aerolith-read\":{\"description\":\"AEROLITH read-only\",\"read\":{\"ubus\":{\"system\":[\"board\",\"info\"],\"network.device\":[\"status\"],\"luci-rpc\":[\"getDHCPLeases\",\"getHostHints\"]}}}}' > /usr/share/rpcd/acl.d/aerolith.json",
+                "uci add rpcd login && uci set rpcd.@login[-1].username=aerolith && uci set rpcd.@login[-1].password='$p$aerolith' && uci add_list rpcd.@login[-1].read=aerolith-read && uci commit rpcd",
+                "service rpcd restart && service uhttpd restart"
+            ],
+            "setup_snmp": [
+                "Enable SNMP v2c on the switch or router and create a read-only community (not \"public\" if it can be avoided).",
+                "Allow only this server's address to query it.",
+                "Give the device here as snmp://<its IP address>, with the community in the password field."
+            ],
             "note": "Read-only: AEROLITH only asks the router for status and never changes it. Tested against simulated RouterOS answers, not against a real router yet; if something looks wrong on yours, the error shown here says what the router answered.",
         })
     }
@@ -298,15 +432,30 @@ impl Control {
             .trim()
             .trim_end_matches('/')
             .to_string();
-        if !private_url(&url) {
+        let kind = b
+            .kind
+            .clone()
+            .or_else(|| old.as_ref().map(|o| o.kind.clone()))
+            .unwrap_or_else(|| "mikrotik".into());
+        if !ROUTER_KINDS.contains(&kind.as_str()) {
+            return Err(bad("the kind must be mikrotik, openwrt or snmp"));
+        }
+        if kind == "snmp" {
+            if snmp_addr(&url).is_none() {
+                return Err(bad("give the device as snmp://<its private IP address>"));
+            }
+        } else if !private_url(&url) {
             return Err(bad("the router must be given as https://<its private IP address>"));
         }
         let password = match b.password.filter(|p| !p.is_empty()) {
             Some(p) => p,
-            None => old
-                .as_ref()
-                .map(|o| o.password.clone())
-                .ok_or_else(|| bad("enter the password of the read-only user"))?,
+            None => old.as_ref().map(|o| o.password.clone()).ok_or_else(|| {
+                bad(if kind == "snmp" {
+                    "enter the SNMP community (read-only)"
+                } else {
+                    "enter the password of the read-only user"
+                })
+            })?,
         };
         let cfg = RouterCfg {
             id: id.clone(),
@@ -314,12 +463,14 @@ impl Control {
                 .name
                 .or_else(|| old.as_ref().map(|o| o.name.clone()))
                 .unwrap_or_else(|| "Router".into()),
-            kind: b
-                .kind
-                .or_else(|| old.as_ref().map(|o| o.kind.clone()))
-                .unwrap_or_else(|| "mikrotik".into()),
+            kind: kind.clone(),
             url,
-            user: b.user.or_else(|| old.as_ref().map(|o| o.user.clone())).unwrap_or_default(),
+            // SNMP v2c has no user name: the community (stored as the password) is the credential.
+            user: if kind == "snmp" {
+                "snmp".into()
+            } else {
+                b.user.or_else(|| old.as_ref().map(|o| o.user.clone())).unwrap_or_default()
+            },
             password,
             every_min: b.every_min.or(old.as_ref().map(|o| o.every_min)).unwrap_or(5),
         };
@@ -500,6 +651,15 @@ mod tests {
         };
         let s = build(&raw, 110, &mut counters);
         assert_eq!(s.interfaces[0].rx_bps, None);
+    }
+
+    #[test]
+    fn snmp_addresses_must_be_private_ip_addresses() {
+        assert_eq!(snmp_addr("snmp://192.168.1.2").unwrap().to_string(), "192.168.1.2:161");
+        assert_eq!(snmp_addr("snmp://10.0.0.9:1161").unwrap().port(), 1161);
+        assert!(snmp_addr("snmp://8.8.8.8").is_none());
+        assert!(snmp_addr("snmp://switch.lan").is_none());
+        assert!(snmp_addr("https://192.168.1.2").is_none());
     }
 
     #[test]

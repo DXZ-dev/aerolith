@@ -466,15 +466,16 @@ const SCREENS = {
     const rate = (v) => (v == null ? "no data" : v >= 1e6 ? (v / 1e6).toFixed(1) + " Mbps" : (v / 1e3).toFixed(0) + " kbps");
     const f = {
       name: h("input", { type: "text", maxlength: 60, placeholder: "Name, e.g. Core router", "aria-label": "Name" }),
-      url: h("input", { type: "text", placeholder: "https://192.168.88.1", "aria-label": "Router address", autocomplete: "off" }),
+      url: h("input", { type: "text", placeholder: "https://192.168.88.1  (SNMP: snmp://192.168.88.2)", "aria-label": "Router address", autocomplete: "off" }),
+      kind: h("select", { "aria-label": "Type of device" }, h("option", { value: "mikrotik" }, "MikroTik (RouterOS 7)"), h("option", { value: "openwrt" }, "OpenWrt"), h("option", { value: "snmp" }, "Switch or router with SNMP")),
       user: h("input", { type: "text", placeholder: "aerolith", "aria-label": "Read-only user", autocomplete: "off" }),
       pass: h("input", { type: "password", "aria-label": "Password", autocomplete: "new-password" }),
     };
-    const add = (ev) => { ev.preventDefault(); run(() => api("/routers", { method: "PUT", headers: J, body: JSON.stringify({ name: f.name.value, kind: "mikrotik", url: f.url.value, user: f.user.value, password: f.pass.value }) }), "Saved. The first reading takes a few seconds."); };
+    const add = (ev) => { ev.preventDefault(); run(() => api("/routers", { method: "PUT", headers: J, body: JSON.stringify({ name: f.name.value, kind: f.kind.value, url: f.url.value, user: f.user.value, password: f.pass.value }) }), "Saved. The first reading takes a few seconds."); };
     const cards = d.routers.map((r) => {
       const st = r.status;
-      return card(r.kind === "mikrotik" ? "MikroTik" : r.kind, r.name,
-        h("p", { class: "small" }, r.url + " · " + tr("user") + " " + r.user + (r.last_try_unix ? " · " + tr("last try") + " " + ago(r.last_try_unix) : "")),
+      return card(({ mikrotik: "MikroTik", openwrt: "OpenWrt", snmp: "SNMP" })[r.kind] || r.kind, r.name,
+        h("p", { class: "small" }, r.url + (r.kind === "snmp" ? "" : " · " + tr("user") + " " + r.user) + (r.last_try_unix ? " · " + tr("last try") + " " + ago(r.last_try_unix) : "")),
         r.error ? h("p", { class: "err" }, r.error) : null,
         st ? [
           h("p", {}, [st.identity, st.board, st.version ? "RouterOS " + st.version : null, st.uptime ? tr("up") + " " + st.uptime : null].filter(Boolean).join(" · ")),
@@ -488,10 +489,12 @@ const SCREENS = {
     return [
       head("Routers & switches", "Read the status of your network equipment. It is read-only: AEROLITH never changes the router."),
       ...cards,
-      card("Add", "Connect a MikroTik router or switch",
-        h("p", { class: "note" }, "RouterOS 7 with the REST API. Create a read-only user on the router (paste these lines in its terminal), then enter its address here. Only private addresses are accepted. The names devices give the router's DHCP server are used in Devices."),
-        h("pre", { class: "code" }, d.setup_mikrotik.join("\n")),
-        h("form", { class: "stack", onsubmit: add }, h("label", {}, "Name", f.name), h("label", {}, "Address", f.url), h("label", {}, "User", f.user), h("label", {}, "Password", f.pass),
+      card("Add", "Connect a router or switch",
+        h("p", { class: "note" }, "Create a read-only account on the device (paste the lines for its type in its terminal), then enter its address here. Only private addresses are accepted. The names devices give a router's DHCP server are used in Devices. For SNMP, put the read-only community in the password field."),
+        h("details", {}, h("summary", {}, "MikroTik (RouterOS 7)"), h("pre", { class: "code" }, d.setup_mikrotik.join("\n"))),
+        h("details", {}, h("summary", {}, "OpenWrt"), h("pre", { class: "code" }, d.setup_openwrt.join("\n"))),
+        h("details", {}, h("summary", {}, "Switch or router with SNMP"), h("pre", { class: "code" }, d.setup_snmp.join("\n"))),
+        h("form", { class: "stack", onsubmit: add }, h("label", {}, "Type", f.kind), h("label", {}, "Name", f.name), h("label", {}, "Address", f.url), h("label", {}, "User", f.user), h("label", {}, "Password", f.pass),
           h("div", { class: "btn-row" }, h("button", { type: "submit" }, "Connect"))),
         h("p", { class: "note" }, d.note), msg)];
   },

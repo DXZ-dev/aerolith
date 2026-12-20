@@ -1018,7 +1018,14 @@ window.AEROLITH_I18N = {
  "up": "activo hace",
  "memory": "memoria",
  "DHCP leases": "concesiones DHCP",
- "in the ARP table": "en la tabla ARP"
+ "in the ARP table": "en la tabla ARP",
+ "Connect a router or switch": "Conectar un router o switch",
+ "Create a read-only account on the device (paste the lines for its type in its terminal), then enter its address here. Only private addresses are accepted. The names devices give a router's DHCP server are used in Devices. For SNMP, put the read-only community in the password field.": "Crea una cuenta de solo lectura en el equipo (pega las líneas de su tipo en su terminal) y escribe aquí su dirección. Solo se aceptan direcciones privadas. Los nombres que los dispositivos dan al servidor DHCP de un router se usan en Dispositivos. En SNMP, pon la comunidad de solo lectura en el campo de contraseña.",
+ "MikroTik (RouterOS 7)": "MikroTik (RouterOS 7)",
+ "OpenWrt": "OpenWrt",
+ "Switch or router with SNMP": "Switch o router con SNMP",
+ "Type of device": "Tipo de equipo",
+ "https://192.168.88.1  (SNMP: snmp://192.168.88.2)": "https://192.168.88.1  (SNMP: snmp://192.168.88.2)"
 },
   patterns: [
  [
