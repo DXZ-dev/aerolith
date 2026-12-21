@@ -18,6 +18,9 @@ admin token pauses a group without a browser Origin). **Not verified:** a real H
 Still open: per-device traffic bytes (needs router accounting on real hardware), publicly trusted certificate for Android/iPhone DoT
 (needs a domain the owner controls), UniFi/other router brands, router UI E2E for OpenWrt/SNMP kinds.
 
+## 2026-12-21 (0.1.15) — pilot device selection fix
+Owner could not start the gateway pilot: the device select reset on every redraw. Fixed in app.js (remembered choice + typed IP). Tested only against a stubbed API in a browser. The service on the VM already has CAP_NET_ADMIN via the systemd drop-in (owner approved). Pilot with real traffic still untested.
+
 ## 2026-12-21 (0.1.14) — milestone 1 of the engineering directive: audit and stability
 Audit written (`docs/audits/INITIAL_AUDIT.md`: 16 findings, feature inventory with honest classes). Fixed first: 17 dependency advisories (DNS parser, SQLite, LRU), unbounded UDP task creation, database integrity/version checks without restart loops, optional API-token expiry, Docker context and health check, CI dependency audit, SBOM in releases. Verified: full workspace suite green on the new parser (167 tests incl. new ones: UDP flood is bounded and recovers, newer/damaged database refused untouched, token expiry through the API), `cargo audit` 0 vulnerabilities, SBOM generated locally (234 components). **Not verified yet:** Docker health check and CI audit job (first run is the CI after this commit), release workflow SBOM step, the 0.1.14 package on the test VM. **Open from the audit:** no local DNSSEC validation, fuzzing/soak tests, SSRF review, readiness/liveness endpoints, granular permissions, release signing.
 

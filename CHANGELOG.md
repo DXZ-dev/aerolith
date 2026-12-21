@@ -3,6 +3,10 @@ Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
 
+## [0.1.15] - 2026-12-21
+### Fixed
+- Bandwidth → gateway pilot: the chosen device was lost whenever the screen redrew (every 5 s, or right after choosing), so "Start pilot" never had a device. The choice is now remembered, and the address can also be typed when the device is not in the list. Checked in a browser against a stubbed API; not yet with real pilot traffic.
+
 ## [0.1.14] - 2026-12-21
 ### Security
 - Dependencies: `hickory-proto` 0.25 → 0.26 (16 advisories, among them memory amplification from the record counts in a DNS header and CPU exhaustion while encoding names), `rusqlite` 0.32 → 0.44 (SQLite advisory), `lru` 0.12 → 0.19 (soundness advisories). `cargo audit` reports no vulnerabilities; CI now runs it on every change.

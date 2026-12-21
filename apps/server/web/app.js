@@ -1252,20 +1252,25 @@ function policyDialog(dev, done) {
   wrap.querySelector("input")?.focus();
 }
 
+let pilotChoice = null;
 function gatewayPilot(p, s, msg, load) {
   const active = p.pilot;
-  const devSel = h("select", { "aria-label": "Pilot device", onchange: () => load(p.interface, null, devSel.value || null) }, h("option", { value: "" }, "Loading devices…"));
+  const pick = (v) => { pilotChoice = v || null; load(p.interface, null, pilotChoice); };
+  const devSel = h("select", { "aria-label": "Pilot device", onchange: () => pick(devSel.value) }, h("option", { value: "" }, "Loading devices…"));
   api("/devices").then((d) => {
     const opts = d.devices.filter((x) => x.mac && !x.is_router && x.category !== "this server" && String(x.ip).includes(".")).map((x) => h("option", { value: String(x.ip), selected: String(x.ip) === (active ? active.device_ip : null) || null }, `${x.name || "Unnamed device"} (${x.ip})`));
     devSel.replaceChildren(h("option", { value: "" }, "Choose a device…"), ...opts);
-    if (s.pilot_ip) devSel.value = s.pilot_ip;
+    const want = s.pilot_ip || pilotChoice;
+    if (want) { if (![...devSel.options].some((o) => o.value === want)) devSel.append(h("option", { value: want }, `Typed address (${want})`)); devSel.value = want; }
   }).catch(() => {});
+  const typed = h("input", { type: "text", inputmode: "decimal", placeholder: "or type its IP, e.g. 192.168.18.50", "aria-label": "Pilot device address", class: "short", value: pilotChoice || "" });
+  typed.addEventListener("change", () => { const v = typed.value.trim(); if (v) pick(v); });
   const minutes = h("select", { "aria-label": "Duration" }, [[30, "30 minutes"], [60, "1 hour"], [180, "3 hours"]].map(([v, t]) => h("option", { value: String(v) }, t)));
   const counters = s.counters;
   const fmtN = (n) => Number(n).toLocaleString();
   return [
     active ? h("p", { class: "ok-text" }, `Pilot running for ${active.device_ip} until ${new Date(active.until_unix * 1000).toLocaleTimeString()}. It ends by itself.`) : null,
-    active ? null : h("div", { class: "btn-row" }, h("span", { class: "small" }, "Device"), devSel, h("span", { class: "small" }, "For"), minutes),
+    active ? null : h("div", { class: "btn-row" }, h("span", { class: "small" }, "Device"), devSel, typed, h("span", { class: "small" }, "For"), minutes),
     !active && p.steps[2].commands.length ? [h("p", {}, "What will run (on this server only):"), h("pre", { class: "cmd" }, s.commands.join("\n")), h("details", {}, h("summary", {}, "Show the exact rules"), h("pre", { class: "cmd" }, s.script || ""))] : null,
     h("p", { class: "small" }, "Undo: " + s.undo),
     h("p", {}, h("b", {}, "On the pilot device")), h("ol", {}, s.device_steps.map((t) => h("li", { class: "small" }, t))),
@@ -1327,7 +1332,7 @@ function gatewayWizard(iface, mbps) {
       s.id === "gateway" ? gatewayPilot(p, s, msg, load) : null);
     rc(box, h("p", { class: "small" }, `Queue on ${p.interface} now: ${p.current_queue || "unknown"}`), h("ol", { class: "wsteps" }, p.steps.map(step)), msg);
   };
-  load(iface, mbps);
+  load(iface, mbps, pilotChoice);
   return box;
 }
 
