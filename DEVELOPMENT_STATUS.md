@@ -18,6 +18,9 @@ admin token pauses a group without a browser Origin). **Not verified:** a real H
 Still open: per-device traffic bytes (needs router accounting on real hardware), publicly trusted certificate for Android/iPhone DoT
 (needs a domain the owner controls), UniFi/other router brands, router UI E2E for OpenWrt/SNMP kinds.
 
+## 2026-12-20 (0.1.13)
+Interaction layer for all screens (`apps/server/web/ux.js`, `ux.css`): collapsible cards with remembered state, details sheet for table rows, phone cards for wide tables, swipe tray, pull to refresh, swipe between main screens, chart read-outs, count-up numbers, loading bar. Fixed line charts that drew nothing. Verified in a browser against a temporary local instance (desktop and 375 px): fold/unfold and persistence, collapse all, doctor findings open/close, sheet open/close with the real controls moved in and restored, swipe tray (pause 1 hour fired the real select), pull to refresh called render, swipe between tabs, chart read-out. Touch gestures were driven with synthetic touch events, and table rows with a synthetic table (this server has no devices on Windows). **Not verified:** on a physical phone (real finger gestures, scroll conflicts), with real device data, Spanish labels, screen readers.
+
 ## 2026-12-20 (0.1.12)
 Phone tab bar (Overview, Devices, Protection, Doctor, More) so the panel on a phone does not depend on finding the menu button. Verified in a 375 px viewport against a temporary local instance: each tab navigates and is highlighted, More opens and closes the drawer, hidden on desktop. **Not verified:** on a physical phone or inside the Android app, Spanish labels on screen.
 

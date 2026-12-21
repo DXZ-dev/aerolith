@@ -3,6 +3,14 @@ Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
 
+## [0.1.13] - 2026-12-20
+### Added
+- Every screen: cards can be collapsed and expanded (the choice is remembered; "Collapse all" / "Expand all" per screen), findings in the Network doctor open on tap, and wide tables open a details sheet when a row is tapped (side panel on desktop, bottom sheet on phones). On phones wide tables become cards, a row can be swiped left for quick actions (details, pause for one hour, resume), the screen can be pulled down to refresh and swiped left/right between Overview, Devices, Protection and Doctor.
+- Charts: area fill, a read-out when you hover or touch (values per series), bar charts show their values on touch, numbers count up when they change, a thin bar shows while data loads, and screens fade in. Reduced-motion settings turn the motion off.
+### Fixed
+- Line charts drew no lines (the SVG helper appended nested lists as text). They now draw.
+- Live refresh no longer replaces a screen while a details sheet, a swipe tray or a form field is in use.
+
 ## [0.1.12] - 2026-12-20
 ### Added
 - Phone tab bar: on narrow screens (and in the Android app) the panel shows Overview, Devices, Protection, Doctor and More at the bottom, so the main screens are one tap away; More opens the full menu.

@@ -1083,7 +1083,7 @@ const SVGNS = "http://www.w3.org/2000/svg";
 function svgEl(tag, attrs, ...kids) {
   const el = document.createElementNS(SVGNS, tag);
   for (const [k, v] of Object.entries(attrs || {})) if (v != null) el.setAttribute(k, String(v));
-  for (const kid of kids.flat()) if (kid) el.append(kid);
+  for (const kid of kids.flat(Infinity)) if (kid) el.append(kid);
   return el;
 }
 /** Line chart; series = [{label, color, values: (number|null)[]}]. Gaps (null) break the line. */
@@ -1096,15 +1096,40 @@ function lineChart(series, { unit = "ms", height = 150, label = "Chart" } = {}) 
   const x = (i) => pad.l + (n <= 1 ? 0 : (i * (W - pad.l - pad.r)) / (n - 1)), y = (v) => pad.t + (1 - v / max) * (H - pad.t - pad.b);
   const grid = [0, 0.5, 1].map((f) => svgEl("g", {}, svgEl("line", { x1: pad.l, x2: W - pad.r, y1: y(max * f), y2: y(max * f), stroke: "#1b2a3a", "stroke-width": 1 }),
     svgEl("text", { x: 2, y: y(max * f) + 3, fill: "#6b7f93", "font-size": 10 }, `${(max * f).toFixed(max < 10 ? 1 : 0)}${f === 1 ? " " + unit : ""}`)));
-  const lines = series.map((s) => {
+  const gid = "g" + Math.random().toString(36).slice(2, 8);
+  const defs = svgEl("defs", {}, series.map((s, k) => svgEl("linearGradient", { id: `${gid}${k}`, x1: 0, y1: 0, x2: 0, y2: 1 },
+    svgEl("stop", { offset: "0", "stop-color": s.color, "stop-opacity": ".32" }), svgEl("stop", { offset: "1", "stop-color": s.color, "stop-opacity": "0" }))));
+  const lines = series.map((s, k) => {
     const segs = []; let cur = [];
-    s.values.forEach((v, i) => { if (v == null) { if (cur.length) segs.push(cur); cur = []; } else cur.push(`${x(i).toFixed(1)},${y(v).toFixed(1)}`); });
+    s.values.forEach((v, i) => { if (v == null) { if (cur.length) segs.push(cur); cur = []; } else cur.push([x(i), y(v)]); });
     if (cur.length) segs.push(cur);
-    return segs.map((p) => svgEl("polyline", { points: p.join(" "), fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    const fmtp = (p) => p.map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(" ");
+    return segs.map((p) => [
+      series.length <= 2 && p.length > 1 ? svgEl("polygon", { points: `${fmtp(p)} ${p[p.length - 1][0].toFixed(1)},${H - pad.b} ${p[0][0].toFixed(1)},${H - pad.b}`, fill: `url(#${gid}${k})`, stroke: "none", class: "area" }) : null,
+      svgEl("polyline", { points: fmtp(p), fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round", pathLength: 1, class: "trace" })]);
   });
   const legend = h("ul", { class: "legend" }, series.map((s) => { const last = [...s.values].reverse().find((v) => v != null); return h("li", {}, h("i", { class: "swatch", "data-c": s.color }), h("span", {}, s.label), h("b", {}, last == null ? "—" : `${last.toFixed(1)} ${unit}`)); }));
   legend.querySelectorAll(".swatch").forEach((e) => e.style.background = e.dataset.c);
-  return h("div", { class: "chart" }, svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": label, preserveAspectRatio: "none" }, grid, lines), legend);
+  const cursor = svgEl("line", { y1: pad.t, y2: H - pad.b, stroke: "#8fb4d4", "stroke-width": 1, "stroke-dasharray": "3 3", class: "cursor" });
+  const chart = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": label, preserveAspectRatio: "none" }, defs, grid, lines, cursor);
+  const tip = h("div", { class: "tip", role: "status" });
+  const box = h("div", { class: "chart inspect" }, chart, tip, legend);
+  const show = (ev) => {
+    const r = chart.getBoundingClientRect();
+    if (!r.width) return;
+    const px = ((ev.clientX - r.left) / r.width) * W;
+    const i = Math.max(0, Math.min(n - 1, Math.round(((px - pad.l) / (W - pad.l - pad.r)) * (n - 1))));
+    cursor.setAttribute("x1", x(i)); cursor.setAttribute("x2", x(i)); cursor.classList.add("on");
+    tip.replaceChildren(...series.flatMap((s) => [h("span", { class: "tip-k" }, s.label), h("b", {}, s.values[i] == null ? "—" : `${s.values[i].toFixed(1)} ${unit}`)]));
+    tip.classList.add("on");
+    const br = box.getBoundingClientRect();
+    const left = Math.max(4, Math.min(br.width - tip.offsetWidth - 4, ev.clientX - br.left - tip.offsetWidth / 2));
+    tip.style.left = `${left}px`;
+  };
+  const hide = () => { cursor.classList.remove("on"); tip.classList.remove("on"); };
+  chart.addEventListener("pointermove", show); chart.addEventListener("pointerdown", show);
+  chart.addEventListener("pointerleave", hide); chart.addEventListener("pointercancel", hide);
+  return box;
 }
 /** Stacked bars: items = [{a, b}] drawn as a (cyan) over b (grey). */
 function stackBars(items, { height = 120, aLabel = "Allowed", bLabel = "Blocked", label = "Activity" } = {}) {

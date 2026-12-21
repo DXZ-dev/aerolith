@@ -9,6 +9,8 @@ const INDEX: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
 const I18N_JS: &str = include_str!("../web/i18n.js");
 const APP_CSS: &str = include_str!("../web/app.css");
+const UX_JS: &str = include_str!("../web/ux.js");
+const UX_CSS: &str = include_str!("../web/ux.css");
 const LOGO: &str = include_str!("../web/logo.svg");
 
 /// Developer aid: with AEROLITH_WEB_DIR set, the interface files are read from that folder on every
@@ -39,6 +41,14 @@ pub fn routes() -> Router {
         .route(
             "/i18n.js",
             get(|| async { asset_named("i18n.js", I18N_JS, "text/javascript; charset=utf-8") }),
+        )
+        .route(
+            "/ux.js",
+            get(|| async { asset_named("ux.js", UX_JS, "text/javascript; charset=utf-8") }),
+        )
+        .route(
+            "/ux.css",
+            get(|| async { asset_named("ux.css", UX_CSS, "text/css; charset=utf-8") }),
         )
         .route("/logo.svg", get(|| async { asset(LOGO, "image/svg+xml") }))
         .route("/favicon.svg", get(|| async { asset(LOGO, "image/svg+xml") }))
