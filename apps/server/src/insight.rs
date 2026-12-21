@@ -266,19 +266,16 @@ pub async fn router_name(router: Ipv4Addr, ip: IpAddr) -> Option<String> {
     let IpAddr::V4(v4) = ip else { return None };
     let o = v4.octets();
     let name = Name::from_ascii(format!("{}.{}.{}.{}.in-addr.arpa.", o[3], o[2], o[1], o[0])).ok()?;
-    let mut m = Message::new();
-    m.set_id(rand::random())
-        .set_message_type(MessageType::Query)
-        .set_op_code(OpCode::Query)
-        .set_recursion_desired(true)
-        .add_query(Query::query(name, RecordType::PTR));
+    let mut m = Message::new(rand::random(), MessageType::Query, OpCode::Query);
+    m.metadata.recursion_desired = true;
+    m.add_query(Query::query(name, RecordType::PTR));
     let up = dns_engine::upstream::Upstream::new(aerolith_core::config::UpstreamConfig::plain(
         "router",
         SocketAddr::new(IpAddr::V4(router), 53),
         aerolith_core::config::UpstreamProtocol::Udp,
     ));
     let r = up.exchange(&m, Duration::from_millis(600)).await.ok()?;
-    r.answers().iter().find_map(|a| match a.data() {
+    r.answers.iter().find_map(|a| match &a.data {
         RData::PTR(p) => Some(p.0.to_ascii().trim_end_matches('.').to_string()),
         _ => None,
     })
@@ -291,11 +288,8 @@ pub async fn mdns_name(ip: Ipv4Addr) -> Option<String> {
     use hickory_proto::rr::{Name, RData, RecordType};
     let o = ip.octets();
     let name = Name::from_ascii(format!("{}.{}.{}.{}.in-addr.arpa.", o[3], o[2], o[1], o[0])).ok()?;
-    let mut m = Message::new();
-    m.set_id(rand::random::<u16>() | 1)
-        .set_message_type(MessageType::Query)
-        .set_op_code(OpCode::Query)
-        .add_query(Query::query(name, RecordType::PTR));
+    let mut m = Message::new(rand::random::<u16>() | 1, MessageType::Query, OpCode::Query);
+    m.add_query(Query::query(name, RecordType::PTR));
     let sock = tokio::net::UdpSocket::bind("0.0.0.0:0").await.ok()?;
     sock.send_to(&m.to_vec().ok()?, SocketAddr::new(IpAddr::V4(ip), 5353)).await.ok()?;
     let mut buf = [0u8; 1500];
@@ -304,7 +298,7 @@ pub async fn mdns_name(ip: Ipv4Addr) -> Option<String> {
         .ok()?
         .ok()?;
     let r = Message::from_vec(&buf[..n]).ok()?;
-    r.answers().iter().find_map(|a| match a.data() {
+    r.answers.iter().find_map(|a| match &a.data {
         RData::PTR(p) => Some(clean_host(&p.0.to_ascii())),
         _ => None,
     })

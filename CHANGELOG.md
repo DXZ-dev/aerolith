@@ -3,6 +3,17 @@ Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
 
+## [0.1.14] - 2026-12-21
+### Security
+- Dependencies: `hickory-proto` 0.25 → 0.26 (16 advisories, among them memory amplification from the record counts in a DNS header and CPU exhaustion while encoding names), `rusqlite` 0.32 → 0.44 (SQLite advisory), `lru` 0.12 → 0.19 (soundness advisories). `cargo audit` reports no vulnerabilities; CI now runs it on every change.
+- DNS: the number of UDP queries answered at once is bounded (default 4096); beyond it datagrams are dropped and counted in `aerolith_overload_dropped_total` instead of growing memory. A failing socket no longer spins a CPU core.
+- API tokens can expire: `expires_days` (1–3650) when creating one; expired tokens are refused and the list shows the end date. Without it a token does not expire, as before.
+### Changed
+- Database: integrity check when opening, 5 s busy timeout, a database written by a newer version is refused untouched, and a service that cannot use its database exits with status 78 which systemd does not restart in a loop.
+- Docker: `.dockerignore`, `--locked` build and a health check (asserted in CI). Release builds now include a CycloneDX software bill of materials listed in `SHA256SUMS`.
+### Added
+- `docs/audits/INITIAL_AUDIT.md`, `docs/INSTALLATION.md` (what was tested on which platform).
+
 ## [0.1.13] - 2026-12-20
 ### Added
 - Every screen: cards can be collapsed and expanded (the choice is remembered; "Collapse all" / "Expand all" per screen), findings in the Network doctor open on tap, and wide tables open a details sheet when a row is tapped (side panel on desktop, bottom sheet on phones). On phones wide tables become cards, a row can be swiped left for quick actions (details, pause for one hour, resume), the screen can be pulled down to refresh and swiped left/right between Overview, Devices, Protection and Doctor.

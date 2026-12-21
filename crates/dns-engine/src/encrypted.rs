@@ -60,7 +60,7 @@ impl Encrypted {
 }
 
 fn same_question(req: &Message, resp: &Message) -> bool {
-    resp.id() == req.id() && resp.queries() == req.queries()
+    resp.metadata.id == req.metadata.id && resp.queries == req.queries
 }
 
 pub struct Dot {

@@ -304,16 +304,13 @@ async fn probe(ctl: &Control, label: &str, host: &str) -> EndpointResult {
     let Ok(name) = Name::from_ascii(format!("{host}.")) else {
         return res;
     };
-    let mut q = Message::new();
-    q.set_id(rand::random())
-        .set_message_type(MessageType::Query)
-        .set_op_code(OpCode::Query)
-        .set_recursion_desired(true)
-        .add_query(Query::query(name, RecordType::A));
+    let mut q = Message::new(rand::random(), MessageType::Query, OpCode::Query);
+    q.metadata.recursion_desired = true;
+    q.add_query(Query::query(name, RecordType::A));
     let t = Instant::now();
     let (resp, _) = ctl.resolver.handle(&q).await;
     let dns = t.elapsed().as_secs_f64() * 1000.0;
-    let Some(ip) = resp.answers().iter().find_map(|a| match a.data() {
+    let Some(ip) = resp.answers.iter().find_map(|a| match a.data {
         RData::A(v) if !v.0.is_unspecified() => Some(IpAddr::V4(v.0)),
         _ => None,
     }) else {

@@ -4,3 +4,4 @@ target/
 *.db-shm
 /data/
 *.log
+*.cdx.json

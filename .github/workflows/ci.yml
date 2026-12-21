@@ -182,6 +182,19 @@ jobs:
           dig +short +time=5 @127.0.0.1 -p 5353 example.com A | grep -E '^[0-9]+\.'
           dig +short +tcp +time=5 @127.0.0.1 -p 5353 example.com A | grep -E '^[0-9]+\.'
           docker exec aerolith id -un | grep aerolith
+          for i in $(seq 1 30); do s=$(docker inspect -f "{{.State.Health.Status}}" aerolith); [ "$s" = healthy ] && break; sleep 2; done
+          test "$(docker inspect -f "{{.State.Health.Status}}" aerolith)" = healthy
       - name: Container logs
         if: always()
         run: docker logs aerolith 2>&1 | tail -30
+
+  # Known-vulnerability scan of every dependency in Cargo.lock (RustSec advisory database).
+  # Vulnerabilities fail the job; "unmaintained" notices are shown but do not (see docs/audits).
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: "~/.cargo/bin/cargo-audit", key: cargo-audit-0.23.0 }
+      - run: command -v cargo-audit || cargo install cargo-audit --locked --version 0.23.0
+      - run: cargo audit

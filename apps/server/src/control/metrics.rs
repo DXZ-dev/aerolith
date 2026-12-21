@@ -36,6 +36,12 @@ impl Control {
             s.upstream_failures as f64,
         );
         c(
+            "aerolith_overload_dropped_total",
+            "Datagrams dropped because too many queries were being answered at once",
+            "counter",
+            s.overload_dropped as f64,
+        );
+        c(
             "aerolith_rate_limited_total",
             "Queries dropped by the per-device limit",
             "counter",

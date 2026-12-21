@@ -44,10 +44,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-cyclonedx --locked --version 0.5.10
+      - name: Software bill of materials (CycloneDX)
+        run: |
+          cargo cyclonedx --format json --spec-version 1.5
+          cp apps/server/aerolith-server.cdx.json "dist/aerolith-server-${GITHUB_REF_NAME#v}.sbom.cdx.json"
       - name: Checksums
-        run: cd dist && sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS
+        run: cd dist && sha256sum *.tar.gz *.cdx.json > SHA256SUMS && cat SHA256SUMS
       - name: Create draft release
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS installers/linux/install.sh \
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.cdx.json dist/SHA256SUMS installers/linux/install.sh \
             --draft --title "AEROLITH $GITHUB_REF_NAME" --generate-notes

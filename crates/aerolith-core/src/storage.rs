@@ -1,5 +1,5 @@
 //! SQLite storage with forward-only, versioned migrations.
-use crate::Result;
+use crate::{Error, Result};
 use parking_lot::Mutex;
 use rusqlite::Connection;
 use std::path::Path;
@@ -73,6 +73,8 @@ const MIGRATIONS: &[&str] = &[
         password_hash TEXT NOT NULL,
         updated_unix INTEGER NOT NULL
      );",
+    // 8: API tokens can expire (NULL keeps the old behaviour: no expiry)
+    "ALTER TABLE api_tokens ADD COLUMN expires_unix INTEGER;",
 ];
 
 #[derive(Clone)]
@@ -93,8 +95,11 @@ impl Storage {
     }
 
     fn init(conn: Connection) -> Result<Self> {
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        Self::check_integrity(&conn)?;
         let s = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
@@ -102,9 +107,31 @@ impl Storage {
         Ok(s)
     }
 
+    /// Refuses to run on a damaged database instead of silently making it worse. `quick_check` reads the
+    /// whole file, so it stays cheap on the small databases AEROLITH keeps.
+    fn check_integrity(conn: &Connection) -> Result<()> {
+        let mut st = conn.prepare("PRAGMA quick_check")?;
+        let problems: Vec<String> = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        if problems.len() == 1 && problems[0] == "ok" {
+            return Ok(());
+        }
+        Err(Error::Config(format!(
+            "the database failed its integrity check ({}). Nothing was changed: restore the last backup (docs/BACKUP_AND_RESTORE.md) or move the file away to start fresh",
+            problems.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
+        )))
+    }
+
     fn migrate(&self) -> Result<()> {
         let mut conn = self.conn.lock();
         let current: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if current > MIGRATIONS.len() as i64 {
+            return Err(Error::Config(format!(
+                "the database is at schema version {current} but this program only knows version {}; it was written by a newer AEROLITH. Install that version again or restore a backup made before the upgrade (nothing was changed)",
+                MIGRATIONS.len()
+            )));
+        }
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
             let tx = conn.transaction()?;
             tx.execute_batch(sql)?;
@@ -144,6 +171,9 @@ impl Storage {
 /// (hour, queries, blocked, cache hits, upstream failures)
 pub type HourStats = (i64, i64, i64, i64, i64);
 
+/// A looked-up token: (id, scope, last used, expires).
+pub type TokenRow = (i64, String, Option<i64>, Option<i64>);
+
 /// One API token as listed (never the token itself).
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TokenInfo {
@@ -152,6 +182,8 @@ pub struct TokenInfo {
     pub scope: String,
     pub created_unix: i64,
     pub last_used_unix: Option<i64>,
+    /// When the token stops working; `None` means it does not expire.
+    pub expires_unix: Option<i64>,
 }
 
 impl Storage {
@@ -164,11 +196,11 @@ impl Storage {
         })
     }
 
-    pub fn token_add(&self, name: &str, token_hash: &str, scope: &str, now: i64) -> Result<i64> {
+    pub fn token_add(&self, name: &str, token_hash: &str, scope: &str, now: i64, expires_unix: Option<i64>) -> Result<i64> {
         self.with(|c| {
             c.execute(
-                "INSERT INTO api_tokens (name, token_hash, scope, created_unix) VALUES (?1,?2,?3,?4)",
-                (name, token_hash, scope, now),
+                "INSERT INTO api_tokens (name, token_hash, scope, created_unix, expires_unix) VALUES (?1,?2,?3,?4,?5)",
+                (name, token_hash, scope, now, expires_unix),
             )?;
             Ok(c.last_insert_rowid())
         })
@@ -176,7 +208,7 @@ impl Storage {
 
     pub fn token_list(&self) -> Result<Vec<TokenInfo>> {
         self.with(|c| {
-            let mut st = c.prepare("SELECT id, name, scope, created_unix, last_used_unix FROM api_tokens ORDER BY id")?;
+            let mut st = c.prepare("SELECT id, name, scope, created_unix, last_used_unix, expires_unix FROM api_tokens ORDER BY id")?;
             let rows = st.query_map([], |r| {
                 Ok(TokenInfo {
                     id: r.get(0)?,
@@ -184,6 +216,7 @@ impl Storage {
                     scope: r.get(2)?,
                     created_unix: r.get(3)?,
                     last_used_unix: r.get(4)?,
+                    expires_unix: r.get(5)?,
                 })
             })?;
             rows.collect()
@@ -194,13 +227,13 @@ impl Storage {
         self.with(|c| c.execute("DELETE FROM api_tokens WHERE id = ?1", [id]).map(|n| n > 0))
     }
 
-    /// (id, scope, last_used) of the token with this hash.
-    pub fn token_lookup(&self, token_hash: &str) -> Result<Option<(i64, String, Option<i64>)>> {
+    /// (id, scope, last_used, expires) of the token with this hash.
+    pub fn token_lookup(&self, token_hash: &str) -> Result<Option<TokenRow>> {
         self.with(|c| {
-            let mut st = c.prepare("SELECT id, scope, last_used_unix FROM api_tokens WHERE token_hash = ?1")?;
+            let mut st = c.prepare("SELECT id, scope, last_used_unix, expires_unix FROM api_tokens WHERE token_hash = ?1")?;
             let mut rows = st.query([token_hash])?;
             Ok(match rows.next()? {
-                Some(r) => Some((r.get(0)?, r.get(1)?, r.get(2)?)),
+                Some(r) => Some((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 None => None,
             })
         })
@@ -372,5 +405,56 @@ mod tests {
             })
             .unwrap();
         assert_eq!(row, (11, 3, 5, 1));
+    }
+
+    #[test]
+    fn token_expiry_is_stored_and_listed() {
+        let s = Storage::open_in_memory().unwrap();
+        let a = s.token_add("keeps", "h1", "read", 100, None).unwrap();
+        let b = s.token_add("ends", "h2", "admin", 100, Some(500)).unwrap();
+        assert_eq!(s.token_lookup("h1").unwrap().unwrap(), (a, "read".into(), None, None));
+        assert_eq!(s.token_lookup("h2").unwrap().unwrap().3, Some(500));
+        let list = s.token_list().unwrap();
+        assert_eq!((list[0].expires_unix, list[1].expires_unix), (None, Some(500)));
+        assert!(s.token_delete(b).unwrap());
+    }
+
+    #[test]
+    fn a_database_from_a_newer_version_is_refused_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("n.db");
+        drop(Storage::open(&p).unwrap());
+        let c = Connection::open(&p).unwrap();
+        c.pragma_update(None, "user_version", MIGRATIONS.len() as i64 + 5).unwrap();
+        drop(c);
+        let msg = Storage::open(&p).err().expect("must refuse").to_string();
+        assert!(msg.contains("newer AEROLITH"), "{msg}");
+        let c = Connection::open(&p).unwrap();
+        let v: i64 = c.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(v, MIGRATIONS.len() as i64 + 5, "the version must not be changed");
+    }
+
+    #[test]
+    fn a_damaged_database_is_refused_with_guidance() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("d.db");
+        let s = Storage::open(&p).unwrap();
+        for i in 0..400 {
+            s.token_add(&format!("t{i}"), &format!("hash{i}"), "read", 1, None).unwrap();
+        }
+        drop(s);
+        let mut bytes = std::fs::read(&p).unwrap();
+        assert!(bytes.len() > 8192);
+        for b in bytes[4096..8192].iter_mut() {
+            *b = 0xA5;
+        }
+        std::fs::write(&p, &bytes).unwrap();
+        let _ = std::fs::remove_file(dir.path().join("d.db-wal"));
+        let _ = std::fs::remove_file(dir.path().join("d.db-shm"));
+        let msg = Storage::open(&p).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(
+            msg.contains("integrity check") || msg.contains("storage error"),
+            "unexpected: {msg}"
+        );
     }
 }

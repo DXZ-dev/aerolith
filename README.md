@@ -69,7 +69,7 @@ games and streaming quality, backups, alerts, a network scan with suggestions, a
 DNS optimisation speeds up name resolution and can influence CDN endpoint choice. It does **not** lower the ping of an established game
 connection. Game results are the server's connection time to each publisher's services, not your device's Wi‑Fi or the match server.
 DNS-based limits can be bypassed by apps that use their own secure DNS. Traffic shaping needs the server in the traffic path (gateway mode,
-off by default). Docker files and the Proxmox script are provided but have not been run on real hosts yet.
+off by default). The Docker image is built and run by CI on every change (see docs/INSTALLATION.md); the Proxmox script has not been run on a real host.
 
 ## Build from source
 Rust stable (1.80+): `cargo test --workspace` and `cargo run -p aerolith-server -- --config config/aerolith.example.toml`.

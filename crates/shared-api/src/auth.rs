@@ -340,7 +340,14 @@ pub async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Respo
     // API tokens (aer_…): `read` may only look, `admin` may do what the administrator does.
     if let Some(t) = token_from(req.headers()).filter(|t| t.starts_with("aer_")) {
         return match s.storage.token_lookup(&token_hash(&t)) {
-            Ok(Some((id, scope, last))) => {
+            Ok(Some((id, scope, last, expires))) => {
+                if expires.is_some_and(|x| x <= now_unix()) {
+                    return err(
+                        StatusCode::UNAUTHORIZED,
+                        "this API token has expired",
+                        json!({ "login_required": true }),
+                    );
+                }
                 if scope == "read" && !matches!(*req.method(), Method::GET | Method::HEAD) {
                     return err(StatusCode::FORBIDDEN, "this API token is read-only", json!({}));
                 }

@@ -2,7 +2,7 @@
 use aerolith_core::config::{Config, UpstreamConfig, UpstreamProtocol};
 use dns_engine::{DnsServer, Resolver};
 use filter_engine::FilterBuilder;
-use hickory_proto::op::{Message, MessageType, Query, ResponseCode};
+use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::{A, SOA};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use std::net::{Ipv4Addr, SocketAddr};
@@ -24,20 +24,18 @@ enum Mode {
 }
 
 fn answer(req: &Message, mode: Mode, tcp: bool) -> Message {
-    let mut m = Message::new();
-    m.set_id(req.id())
-        .set_message_type(MessageType::Response)
-        .set_recursion_available(true);
-    for q in req.queries() {
+    let mut m = Message::new(req.metadata.id, MessageType::Response, OpCode::Query);
+    m.metadata.recursion_available = true;
+    for q in &req.queries {
         m.add_query(q.clone());
     }
-    let q = &req.queries()[0];
+    let q = &req.queries[0];
     match mode {
         Mode::ServFail => {
-            m.set_response_code(ResponseCode::ServFail);
+            m.metadata.response_code = ResponseCode::ServFail;
         }
         Mode::Nxdomain => {
-            m.set_response_code(ResponseCode::NXDomain);
+            m.metadata.response_code = ResponseCode::NXDomain;
             let soa = SOA::new(
                 Name::from_str("ns.test.").unwrap(),
                 Name::from_str("h.test.").unwrap(),
@@ -47,10 +45,10 @@ fn answer(req: &Message, mode: Mode, tcp: bool) -> Message {
                 60,
                 30,
             );
-            m.add_name_server(Record::from_rdata(Name::from_str("test.").unwrap(), 120, RData::SOA(soa)));
+            m.add_authority(Record::from_rdata(Name::from_str("test.").unwrap(), 120, RData::SOA(soa)));
         }
         Mode::TruncateUdp if !tcp => {
-            m.set_truncated(true);
+            m.metadata.truncation = true;
         }
         _ => {
             m.add_answer(Record::from_rdata(q.name().clone(), 300, RData::A(A(Ipv4Addr::new(192, 0, 2, 7)))));
@@ -124,8 +122,8 @@ async fn start(cfg: &Config, filter_list: &str) -> (DnsServer, Arc<Resolver>) {
 }
 
 fn query(name: &str, t: RecordType) -> Message {
-    let mut m = Message::new();
-    m.set_id(4242).set_recursion_desired(true);
+    let mut m = Message::new(4242, MessageType::Query, OpCode::Query);
+    m.metadata.recursion_desired = true;
     m.add_query(Query::query(Name::from_str(name).unwrap(), t));
     m
 }
@@ -154,9 +152,9 @@ async fn ask_tcp(server: SocketAddr, q: &Message) -> Message {
 }
 
 fn a_of(m: &Message) -> Vec<Ipv4Addr> {
-    m.answers()
+    m.answers
         .iter()
-        .filter_map(|r| if let RData::A(a) = r.data() { Some(a.0) } else { None })
+        .filter_map(|r| if let RData::A(a) = r.data { Some(a.0) } else { None })
         .collect()
 }
 
@@ -165,11 +163,11 @@ async fn forwards_and_caches() {
     let (up, hits) = upstream(Mode::Answer).await;
     let (srv, r) = start(&config(&[up]), "").await;
     let a = ask_udp(srv.udp_addrs[0], &query("example.test.", RecordType::A)).await;
-    assert_eq!(a.id(), 4242);
+    assert_eq!(a.metadata.id, 4242);
     assert_eq!(a_of(&a), vec![Ipv4Addr::new(192, 0, 2, 7)]);
     let b = ask_udp(srv.udp_addrs[0], &query("EXAMPLE.test.", RecordType::A)).await;
     assert_eq!(a_of(&b), vec![Ipv4Addr::new(192, 0, 2, 7)]);
-    assert!(b.answers()[0].ttl() <= 300);
+    assert!(b.answers[0].ttl <= 300);
     assert_eq!(hits.load(Ordering::SeqCst), 1, "second query must be served from cache");
     let st = r.stats();
     assert_eq!((st.queries, st.cache_hits, st.forwarded), (2, 1, 1));
@@ -180,7 +178,7 @@ async fn blocks_with_null_ip_and_never_contacts_upstream() {
     let (up, hits) = upstream(Mode::Answer).await;
     let (srv, r) = start(&config(&[up]), "0.0.0.0 ads.test\n").await;
     let a = ask_udp(srv.udp_addrs[0], &query("x.ads.test.", RecordType::A)).await;
-    assert_eq!(a.response_code(), ResponseCode::NoError);
+    assert_eq!(a.metadata.response_code, ResponseCode::NoError);
     assert_eq!(a_of(&a), vec![Ipv4Addr::UNSPECIFIED]);
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     assert_eq!(r.stats().blocked, 1);
@@ -193,7 +191,7 @@ async fn blocks_with_nxdomain_mode() {
     cfg.dns.block_mode = aerolith_core::config::BlockMode::Nxdomain;
     let (srv, _) = start(&cfg, "||ads.test^\n").await;
     let a = ask_udp(srv.udp_addrs[0], &query("ads.test.", RecordType::AAAA)).await;
-    assert_eq!(a.response_code(), ResponseCode::NXDomain);
+    assert_eq!(a.metadata.response_code, ResponseCode::NXDomain);
 }
 
 #[tokio::test]
@@ -218,7 +216,7 @@ async fn servfail_upstream_triggers_failover() {
     let (good, _) = upstream(Mode::Answer).await;
     let (srv, _) = start(&config(&[bad, good]), "").await;
     let a = ask_udp(srv.udp_addrs[0], &query("x.test.", RecordType::A)).await;
-    assert_eq!(a.response_code(), ResponseCode::NoError);
+    assert_eq!(a.metadata.response_code, ResponseCode::NoError);
 }
 
 #[tokio::test]
@@ -226,7 +224,7 @@ async fn all_upstreams_down_returns_servfail() {
     let (dead, _) = upstream(Mode::Silent).await;
     let (srv, r) = start(&config(&[dead]), "").await;
     let a = ask_udp(srv.udp_addrs[0], &query("x.test.", RecordType::A)).await;
-    assert_eq!(a.response_code(), ResponseCode::ServFail);
+    assert_eq!(a.metadata.response_code, ResponseCode::ServFail);
     assert_eq!(r.stats().upstream_failures, 1);
 }
 
@@ -236,7 +234,7 @@ async fn negative_answers_cached_with_soa_minimum() {
     let (srv, r) = start(&config(&[up]), "").await;
     for _ in 0..2 {
         let a = ask_udp(srv.udp_addrs[0], &query("missing.test.", RecordType::A)).await;
-        assert_eq!(a.response_code(), ResponseCode::NXDomain);
+        assert_eq!(a.metadata.response_code, ResponseCode::NXDomain);
     }
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     assert_eq!(r.stats().cache_hits, 1);
@@ -247,7 +245,7 @@ async fn truncated_udp_upstream_retried_over_tcp() {
     let (up, hits) = upstream(Mode::TruncateUdp).await;
     let (srv, _) = start(&config(&[up]), "").await;
     let a = ask_udp(srv.udp_addrs[0], &query("big.test.", RecordType::A)).await;
-    assert!(!a.truncated());
+    assert!(!a.metadata.truncation);
     assert_eq!(a_of(&a).len(), 1);
     assert_eq!(hits.load(Ordering::SeqCst), 2, "one UDP + one TCP exchange");
 }
@@ -257,7 +255,7 @@ async fn tcp_listener_answers() {
     let (up, _) = upstream(Mode::Answer).await;
     let (srv, _) = start(&config(&[up]), "").await;
     let a = ask_tcp(srv.tcp_addrs[0], &query("tcp.test.", RecordType::A)).await;
-    assert_eq!(a.id(), 4242);
+    assert_eq!(a.metadata.id, 4242);
     assert_eq!(a_of(&a).len(), 1);
 }
 
@@ -275,7 +273,7 @@ async fn malformed_packet_gets_formerr() {
         .unwrap()
         .unwrap();
     let m = Message::from_vec(&buf[..n]).unwrap();
-    assert_eq!((m.id(), m.response_code()), (0x1234, ResponseCode::FormErr));
+    assert_eq!((m.metadata.id, m.metadata.response_code), (0x1234, ResponseCode::FormErr));
     assert_eq!(r.stats().malformed, 1);
 }
 
@@ -371,10 +369,10 @@ async fn local_names_forwarding_and_safe_search() {
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     // an IPv4 rewrite has no AAAA record: the name exists but the answer is empty
     let v6 = ask_udp(s, &query("nas.home.", RecordType::AAAA)).await;
-    assert!(v6.answers().is_empty() && v6.response_code() == hickory_proto::op::ResponseCode::NoError);
+    assert!(v6.answers.is_empty() && v6.metadata.response_code == hickory_proto::op::ResponseCode::NoError);
     // an alias returns the CNAME and the target's address
     let al = ask_udp(s, &query("alias.home.", RecordType::A)).await;
-    assert!(matches!(al.answers()[0].data(), hickory_proto::rr::RData::CNAME(_)));
+    assert!(matches!(al.answers[0].data, hickory_proto::rr::RData::CNAME(_)));
     assert_eq!(a_of(&al), vec![Ipv4Addr::new(192, 0, 2, 7)]);
     // a forwarded domain goes to its own server, not the upstream
     let before = hits.load(Ordering::SeqCst);
@@ -386,7 +384,7 @@ async fn local_names_forwarding_and_safe_search() {
     assert_eq!(hits.load(Ordering::SeqCst), before);
     // safe search: www.google.com is an alias of forcesafesearch.google.com
     let g = ask_udp(s, &query("www.google.com.", RecordType::A)).await;
-    match g.answers()[0].data() {
+    match &g.answers[0].data {
         hickory_proto::rr::RData::CNAME(c) => assert_eq!(c.0.to_ascii(), "forcesafesearch.google.com."),
         d => panic!("{d:?}"),
     }
@@ -427,7 +425,11 @@ async fn survives_random_and_mutated_packets() {
             .expect("no packet may hang the resolver");
     }
     let ok = ask_udp(server.udp_addrs[0], &query("still.example.com.", RecordType::A)).await;
-    assert_eq!(ok.response_code(), ResponseCode::NoError, "the server still answers after garbage");
+    assert_eq!(
+        ok.metadata.response_code,
+        ResponseCode::NoError,
+        "the server still answers after garbage"
+    );
 }
 
 #[tokio::test]
@@ -469,9 +471,41 @@ async fn browser_secure_dns_check_is_answered_with_nxdomain() {
     let (up, hits) = upstream(Mode::Answer).await;
     let (srv, r) = start(&config(&[up]), "").await;
     let m = ask_udp(srv.udp_addrs[0], &query("use-application-dns.net.", RecordType::A)).await;
-    assert_eq!(m.response_code(), hickory_proto::op::ResponseCode::NXDomain);
+    assert_eq!(m.metadata.response_code, hickory_proto::op::ResponseCode::NXDomain);
     assert_eq!(hits.load(Ordering::SeqCst), 0, "never forwarded");
     r.set_secure_dns_check(false);
     let m = ask_udp(srv.udp_addrs[0], &query("use-application-dns.net.", RecordType::A)).await;
-    assert_ne!(m.response_code(), hickory_proto::op::ResponseCode::NXDomain);
+    assert_ne!(m.metadata.response_code, hickory_proto::op::ResponseCode::NXDomain);
+}
+
+/// A flood of queries to an upstream that never answers must not grow tasks without limit: the
+/// excess datagrams are dropped and counted, and the server keeps working once the load passes.
+#[tokio::test]
+async fn udp_flood_is_bounded_and_the_server_recovers() {
+    let (dead, _) = upstream(Mode::Silent).await;
+    let (srv, r) = start(&config(&[dead]), "0.0.0.0 ads.test\n").await;
+    r.set_udp_inflight_limit(64);
+    let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    for i in 0..6000u32 {
+        let q = query(&format!("flood{i}.test."), RecordType::A);
+        let _ = sock.send_to(&q.to_vec().unwrap(), srv.udp_addrs[0]).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let s = r.stats();
+    assert!(s.overload_dropped > 0, "nothing was dropped: {s:?}");
+    assert!(s.overload_dropped < 6000, "everything was dropped: {s:?}");
+    // blocked names are answered locally, so once the in-flight queries have timed out it answers again
+    let mut ok = false;
+    for _ in 0..40 {
+        let ask = tokio::time::timeout(
+            Duration::from_secs(1),
+            ask_udp(srv.udp_addrs[0], &query("ads.test.", RecordType::A)),
+        )
+        .await;
+        if ask.is_ok_and(|a| a.metadata.response_code == ResponseCode::NoError) {
+            ok = true;
+            break;
+        }
+    }
+    assert!(ok, "the server did not recover after the flood");
 }

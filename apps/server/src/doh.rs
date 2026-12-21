@@ -77,7 +77,7 @@ async fn dns_query(
     let Ok(out) = resp.to_vec() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let ttl = resp.answers().iter().map(|a| a.ttl()).min().unwrap_or(0).min(3600);
+    let ttl = resp.answers.iter().map(|a| a.ttl).min().unwrap_or(0).min(3600);
     (
         [
             (header::CONTENT_TYPE, "application/dns-message".to_string()),
@@ -201,12 +201,9 @@ mod tests {
     }
 
     fn wire(name: &str) -> Vec<u8> {
-        let mut m = Message::new();
-        m.set_id(0x1234)
-            .set_message_type(MessageType::Query)
-            .set_op_code(OpCode::Query)
-            .set_recursion_desired(true)
-            .add_query(Query::query(Name::from_str(name).unwrap(), RecordType::A));
+        let mut m = Message::new(0x1234, MessageType::Query, OpCode::Query);
+        m.metadata.recursion_desired = true;
+        m.add_query(Query::query(Name::from_str(name).unwrap(), RecordType::A));
         m.to_vec().unwrap()
     }
 
@@ -228,8 +225,8 @@ mod tests {
         assert_eq!(r.status(), 200);
         assert_eq!(r.headers()["content-type"], "application/dns-message");
         let m = Message::from_vec(&r.bytes().await.unwrap()).unwrap();
-        assert_eq!(m.id(), 0x1234);
-        assert!(!m.answers().is_empty(), "a blocked name gets the block answer");
+        assert_eq!(m.metadata.id, 0x1234);
+        assert!(!m.answers.is_empty(), "a blocked name gets the block answer");
         // GET with the base64url query
         let q = wire("ads.blocked.test.");
         let enc: String = {
@@ -244,7 +241,7 @@ mod tests {
         };
         let g = c.get(format!("{url}?dns={enc}")).send().await.unwrap();
         assert_eq!(g.status(), 200);
-        assert_eq!(Message::from_vec(&g.bytes().await.unwrap()).unwrap().id(), 0x1234);
+        assert_eq!(Message::from_vec(&g.bytes().await.unwrap()).unwrap().metadata.id, 0x1234);
         // wrong content type / garbage
         assert_eq!(c.post(&url).body("x").send().await.unwrap().status(), 415);
         assert_eq!(c.get(format!("{url}?dns=!!")).send().await.unwrap().status(), 400);
@@ -302,7 +299,7 @@ mod tests {
         let mut body = vec![0u8; u16::from_be_bytes(lb) as usize];
         tls.read_exact(&mut body).await.unwrap();
         let m = Message::from_vec(&body).unwrap();
-        assert_eq!(m.id(), 0x1234);
-        assert!(!m.answers().is_empty());
+        assert_eq!(m.metadata.id, 0x1234);
+        assert!(!m.answers.is_empty());
     }
 }

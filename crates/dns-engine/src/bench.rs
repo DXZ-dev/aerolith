@@ -43,12 +43,9 @@ pub struct BenchResult {
 }
 
 fn query(name: &str, id: u16) -> Option<Message> {
-    let mut m = Message::new();
-    m.set_id(id)
-        .set_message_type(MessageType::Query)
-        .set_op_code(OpCode::Query)
-        .set_recursion_desired(true)
-        .add_query(Query::query(Name::from_ascii(format!("{name}.")).ok()?, RecordType::A));
+    let mut m = Message::new(id, MessageType::Query, OpCode::Query);
+    m.metadata.recursion_desired = true;
+    m.add_query(Query::query(Name::from_ascii(format!("{name}.")).ok()?, RecordType::A));
     Some(m)
 }
 
@@ -63,7 +60,7 @@ pub async fn bench_one(cfg: UpstreamConfig, rounds: usize, timeout: Duration) ->
             samples += 1;
             let t = Instant::now();
             if let Ok(r) = up.exchange(&q, timeout).await {
-                if matches!(r.response_code(), ResponseCode::NoError | ResponseCode::NXDomain) {
+                if matches!(r.metadata.response_code, ResponseCode::NoError | ResponseCode::NXDomain) {
                     times.push(t.elapsed().as_secs_f64() * 1000.0);
                 }
             }
@@ -119,8 +116,8 @@ pub async fn dnssec_support(cfg: UpstreamConfig, timeout: Duration) -> Option<bo
     if signed.is_none() && broken.is_none() {
         return None;
     }
-    let ad = signed.is_some_and(|m| m.authentic_data());
-    let refuses = broken.is_some_and(|m| m.response_code() == ResponseCode::ServFail);
+    let ad = signed.is_some_and(|m| m.metadata.authentic_data);
+    let refuses = broken.is_some_and(|m| m.metadata.response_code == ResponseCode::ServFail);
     Some(ad && refuses)
 }
 

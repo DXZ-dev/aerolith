@@ -1,0 +1,11 @@
+# Keep the build context small: none of this is needed to build the server image.
+.git
+target
+apps/android
+apps/windows
+**/build
+**/.gradle
+dist
+*.jks
+*.keystore
+.claude

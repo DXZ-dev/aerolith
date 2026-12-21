@@ -56,18 +56,35 @@ impl Drop for DnsServer {
 
 async fn serve_udp(sock: Arc<UdpSocket>, resolver: Arc<Resolver>) {
     let mut buf = vec![0u8; 4096];
+    // At most `Resolver::udp_inflight_limit` queries are being answered at once. Beyond it a datagram is
+    // dropped (the client retries), so a flood from many spoofed sources cannot grow memory or tasks
+    // without limit.
+    let mut errors = 0u32;
     loop {
         let (n, peer) = match sock.recv_from(&mut buf).await {
-            Ok(v) => v,
+            Ok(v) => {
+                errors = 0;
+                v
+            }
             Err(e) => {
                 // On Windows an ICMP port-unreachable surfaces as ConnectionReset on the next recv.
                 tracing::trace!(error = %e, "udp recv error");
+                // A persistent error (for example out of file descriptors) must not spin a CPU core.
+                errors = errors.saturating_add(1);
+                if errors > 3 {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
                 continue;
             }
+        };
+        let Some(permit) = resolver.try_enter_udp() else {
+            resolver.note_overload_drop();
+            continue;
         };
         let wire = buf[..n].to_vec();
         let (sock, resolver) = (sock.clone(), resolver.clone());
         tokio::spawn(async move {
+            let _permit = permit;
             let payload = Message::from_vec(&wire).map(|m| client_payload(&m)).unwrap_or(512);
             if let Some((resp, _)) = resolver.handle_bytes_from(&wire, peer.ip()).await {
                 if let Some(out) = encode_udp(&resp, payload) {

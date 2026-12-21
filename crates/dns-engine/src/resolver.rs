@@ -42,6 +42,8 @@ pub struct ResolverStats {
     pub malformed: u64,
     /// Queries dropped because a device sent too many per second.
     pub rate_limited: u64,
+    /// Datagrams dropped because too many queries were already being answered (overload protection).
+    pub overload_dropped: u64,
 }
 
 #[derive(Default)]
@@ -53,6 +55,17 @@ struct Counters {
     upstream_failures: AtomicU64,
     malformed: AtomicU64,
     rate_limited: AtomicU64,
+    overload_dropped: AtomicU64,
+    udp_inflight: std::sync::atomic::AtomicUsize,
+}
+
+/// One reserved UDP query slot; released when dropped.
+pub struct UdpSlot(Arc<Resolver>);
+
+impl Drop for UdpSlot {
+    fn drop(&mut self) {
+        self.0.counters.udp_inflight.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 pub struct Resolver {
@@ -79,6 +92,7 @@ pub struct Resolver {
     counters: Counters,
     /// Queries per second one device may send (0 = no limit); loopback is exempt.
     rate_limit: std::sync::atomic::AtomicU32,
+    udp_limit: std::sync::atomic::AtomicUsize,
     buckets: parking_lot::Mutex<std::collections::HashMap<std::net::IpAddr, (f64, Instant)>>,
 }
 
@@ -123,6 +137,7 @@ impl Resolver {
             filter_off: Default::default(),
             nx_block: std::sync::atomic::AtomicBool::new(cfg.dns.block_mode == BlockMode::Nxdomain),
             rate_limit: std::sync::atomic::AtomicU32::new(1000),
+            udp_limit: std::sync::atomic::AtomicUsize::new(4096),
             buckets: Default::default(),
             block_ttl: cfg.dns.block_ttl,
             counters: Counters::default(),
@@ -159,6 +174,26 @@ impl Resolver {
 
     pub fn set_block_mode(&self, nxdomain: bool) {
         self.nx_block.store(nxdomain, Ordering::Relaxed);
+    }
+
+    /// Reserves a slot for one UDP query; `None` when `udp_inflight_limit` queries are already running.
+    pub fn try_enter_udp(self: &Arc<Self>) -> Option<UdpSlot> {
+        let limit = self.udp_limit.load(Ordering::Relaxed);
+        if self.counters.udp_inflight.fetch_add(1, Ordering::AcqRel) >= limit {
+            self.counters.udp_inflight.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        Some(UdpSlot(self.clone()))
+    }
+
+    /// Sets how many UDP queries may be answered at once (default 4096).
+    pub fn set_udp_inflight_limit(&self, n: usize) {
+        self.udp_limit.store(n.max(1), Ordering::Relaxed);
+    }
+
+    /// Counts a datagram dropped because the server was already answering the maximum at once.
+    pub fn note_overload_drop(&self) {
+        self.counters.overload_dropped.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn set_rate_limit(&self, per_sec: u32) {
@@ -254,7 +289,7 @@ impl Resolver {
                 if paused {
                     return Some(req);
                 }
-                let name = req.queries().first()?.name().to_ascii().trim_end_matches('.').to_ascii_lowercase();
+                let name = req.queries.first()?.name().to_ascii().trim_end_matches('.').to_ascii_lowercase();
                 self.policy_blocks(client, &name).then_some(req)
             })
         } else {
@@ -276,14 +311,14 @@ impl Resolver {
         };
         if let Some((resp, outcome)) = &r {
             if !matches!(outcome, Outcome::Rejected) {
-                if let Some(q) = resp.queries().first() {
+                if let Some(q) = resp.queries.first() {
                     let name = q.name().to_ascii().trim_end_matches('.').to_ascii_lowercase();
                     let now = aerolith_core::journal::now_unix();
                     self.clients.record(
                         client,
                         &name,
                         *outcome == Outcome::Blocked,
-                        resp.response_code() == ResponseCode::NXDomain && *outcome != Outcome::Blocked,
+                        resp.metadata.response_code == ResponseCode::NXDomain && *outcome != Outcome::Blocked,
                         now,
                     );
                     if self.qlog.enabled() {
@@ -304,7 +339,7 @@ impl Resolver {
                             .into(),
                             ms: started.elapsed().as_millis().min(u32::MAX as u128) as u32,
                             rule,
-                            answer: resp.answers().iter().find_map(|a| match a.data() {
+                            answer: resp.answers.iter().find_map(|a| match &a.data {
                                 hickory_proto::rr::RData::A(v) => Some(v.0.to_string()),
                                 hickory_proto::rr::RData::AAAA(v) => Some(v.0.to_string()),
                                 hickory_proto::rr::RData::CNAME(v) => Some(v.0.to_ascii().trim_end_matches('.').to_string()),
@@ -364,13 +399,13 @@ impl Resolver {
         if depth == 0 {
             self.counters.queries.fetch_add(1, Ordering::Relaxed);
         }
-        if req.message_type() != MessageType::Query {
+        if req.metadata.message_type != MessageType::Query {
             return (response_for(req, ResponseCode::FormErr), Outcome::Rejected);
         }
-        if req.op_code() != OpCode::Query {
+        if req.metadata.op_code != OpCode::Query {
             return (response_for(req, ResponseCode::NotImp), Outcome::Rejected);
         }
-        let [q] = req.queries() else {
+        let [q] = req.queries.as_slice() else {
             return (response_for(req, ResponseCode::FormErr), Outcome::Rejected);
         };
         let name = q.name().to_ascii().trim_end_matches('.').to_ascii_lowercase();
@@ -387,7 +422,7 @@ impl Resolver {
                     crate::local::Local::Rewrite(t) => return self.answer_local(req, q, t, depth, skip_filter).await,
                     crate::local::Local::Forward(server) => {
                         let mut up = req.clone();
-                        up.set_id(rand::random());
+                        up.metadata.id = rand::random();
                         let u = crate::upstream::Upstream::new(aerolith_core::config::UpstreamConfig::plain(
                             "local forward",
                             server,
@@ -395,7 +430,7 @@ impl Resolver {
                         ));
                         return match u.exchange(&up, std::time::Duration::from_millis(1500)).await {
                             Ok(mut r) => {
-                                r.set_id(req.id());
+                                r.metadata.id = req.metadata.id;
                                 (r, Outcome::Forwarded)
                             }
                             Err(_) => (response_for(req, ResponseCode::ServFail), Outcome::Failed),
@@ -420,8 +455,8 @@ impl Resolver {
             name,
             rtype: u16::from(q.query_type()),
             class: u16::from(q.query_class()),
-            dnssec_ok: req.extensions().as_ref().is_some_and(|e| e.flags().dnssec_ok),
-            checking_disabled: req.checking_disabled(),
+            dnssec_ok: req.edns.as_ref().is_some_and(|e| e.flags().dnssec_ok),
+            checking_disabled: req.metadata.checking_disabled,
         };
         let now = Instant::now();
         if let Some(cache) = &self.cache {
@@ -430,8 +465,8 @@ impl Resolver {
                 if refresh && self.prefetch {
                     // Popular name close to expiry: refresh it in the background.
                     let mut up = req.clone();
-                    up.set_id(rand::random());
-                    up.set_recursion_desired(true);
+                    up.metadata.id = rand::random();
+                    up.metadata.recursion_desired = true;
                     let (cache, pool, key) = (cache.clone(), self.upstreams.read().clone(), key.clone());
                     tokio::spawn(async move {
                         match pool.resolve(&up).await {
@@ -449,15 +484,15 @@ impl Resolver {
                 }
                 let mut m = c.msg;
                 age_ttls(&mut m, c.ttl.saturating_sub(remaining));
-                m.set_id(req.id());
+                m.metadata.id = req.metadata.id;
                 return (m, Outcome::Cached);
             }
         }
 
         // Forward with a fresh random id; never reuse the client's id upstream.
         let mut up = req.clone();
-        up.set_id(rand::random());
-        up.set_recursion_desired(true);
+        up.metadata.id = rand::random();
+        up.metadata.recursion_desired = true;
         let pool = self.upstreams.read().clone();
         match pool.resolve(&up).await {
             Ok((mut resp, _)) => {
@@ -466,7 +501,7 @@ impl Resolver {
                     let size = resp.to_vec().map(|v| v.len()).unwrap_or(512) + key.name.len() + 64;
                     cache.insert(key, Cached { msg: resp.clone(), ttl }, ttl, size, now);
                 }
-                resp.set_id(req.id());
+                resp.metadata.id = req.metadata.id;
                 (resp, Outcome::Forwarded)
             }
             Err(e) => {
@@ -474,13 +509,13 @@ impl Resolver {
                 if let Some(c) = self.cache.as_ref().and_then(|c| c.get_stale(&key, now)) {
                     self.counters.cache_hits.fetch_add(1, Ordering::Relaxed);
                     let mut m = c.msg;
-                    for r in m.answers_mut() {
-                        r.set_ttl(30);
+                    for r in &mut m.answers {
+                        r.ttl = 30;
                     }
-                    for r in m.name_servers_mut() {
-                        r.set_ttl(30);
+                    for r in &mut m.authorities {
+                        r.ttl = 30;
                     }
-                    m.set_id(req.id());
+                    m.metadata.id = req.metadata.id;
                     tracing::warn!(error = %e, name = %key.name, "all upstreams failed; served a stale answer");
                     return (m, Outcome::Cached);
                 }
@@ -527,17 +562,14 @@ impl Resolver {
                     if depth >= 3 {
                         return (response_for(req, ResponseCode::ServFail), Outcome::Failed);
                     }
-                    let mut r2 = Message::new();
-                    r2.set_id(rand::random())
-                        .set_message_type(MessageType::Query)
-                        .set_op_code(OpCode::Query)
-                        .set_recursion_desired(true)
-                        .add_query(hickory_proto::op::Query::query(tname, qt));
+                    let mut r2 = Message::new(rand::random(), MessageType::Query, OpCode::Query);
+                    r2.metadata.recursion_desired = true;
+                    r2.add_query(hickory_proto::op::Query::query(tname, qt));
                     let (resp, _) = Box::pin(self.handle_d(&r2, depth + 1, skip_filter)).await;
-                    if resp.response_code() != ResponseCode::NoError {
-                        return (response_for(req, resp.response_code()), Outcome::Failed);
+                    if resp.metadata.response_code != ResponseCode::NoError {
+                        return (response_for(req, resp.metadata.response_code), Outcome::Failed);
                     }
-                    for a in resp.answers() {
+                    for a in resp.answers {
                         m.add_answer(a.clone());
                     }
                 }
@@ -557,6 +589,7 @@ impl Resolver {
             failovers: self.upstreams.read().failovers(),
             malformed: c.malformed.load(Ordering::Relaxed),
             rate_limited: c.rate_limited.load(Ordering::Relaxed),
+            overload_dropped: c.overload_dropped.load(Ordering::Relaxed),
         }
     }
 

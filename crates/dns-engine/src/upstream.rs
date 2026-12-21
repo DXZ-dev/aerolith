@@ -72,7 +72,7 @@ pub struct UpstreamPool {
 
 /// Validate that `resp` answers `req` (same id and question) — guards against spoofed/misrouted packets.
 fn matches(req: &Message, resp: &Message) -> bool {
-    resp.id() == req.id() && resp.queries() == req.queries()
+    resp.metadata.id == req.metadata.id && resp.queries == req.queries
 }
 
 async fn query_udp(addr: SocketAddr, req: &Message, wire: &[u8], deadline: Duration) -> Result<Message, UpstreamError> {
@@ -138,7 +138,7 @@ impl Upstream {
         let start = Instant::now();
         let res = match self.cfg.protocol {
             UpstreamProtocol::Udp => match query_udp(self.cfg.address, req, &wire, deadline).await {
-                Ok(m) if m.truncated() => query_tcp(self.cfg.address, req, &wire, deadline.saturating_sub(start.elapsed())).await,
+                Ok(m) if m.metadata.truncation => query_tcp(self.cfg.address, req, &wire, deadline.saturating_sub(start.elapsed())).await,
                 r => r,
             },
             UpstreamProtocol::Tcp => query_tcp(self.cfg.address, req, &wire, deadline).await,
@@ -213,7 +213,7 @@ impl UpstreamPool {
     async fn try_one(&self, i: usize, req: &Message) -> Result<Message, UpstreamError> {
         let u = &self.upstreams[i];
         let res = match u.exchange(req, self.timeout).await {
-            Ok(m) if m.response_code() == hickory_proto::op::ResponseCode::ServFail => Err(UpstreamError::BadResponse("SERVFAIL")),
+            Ok(m) if m.metadata.response_code == hickory_proto::op::ResponseCode::ServFail => Err(UpstreamError::BadResponse("SERVFAIL")),
             r => r,
         };
         self.record(u, res.is_ok(), Instant::now());
@@ -229,11 +229,8 @@ impl UpstreamPool {
     pub async fn keep_warm(&self) {
         use hickory_proto::op::{MessageType, OpCode, Query};
         use hickory_proto::rr::{Name, RecordType};
-        let mut req = Message::new();
-        req.set_id(rand_id())
-            .set_message_type(MessageType::Query)
-            .set_op_code(OpCode::Query)
-            .set_recursion_desired(true);
+        let mut req = Message::new(rand_id(), MessageType::Query, OpCode::Query);
+        req.metadata.recursion_desired = true;
         req.add_query(Query::query(Name::root(), RecordType::NS));
         for u in self.upstreams.iter().filter(|u| u.enc.is_some()).take(2) {
             let _ = u.exchange(&req, Duration::from_secs(2)).await;

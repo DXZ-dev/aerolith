@@ -510,4 +510,63 @@ mod tests {
         assert_eq!(v[0]["component"], "cache");
         assert_eq!(v[0]["status"], "applied");
     }
+
+    #[tokio::test]
+    async fn api_tokens_can_expire() {
+        let (app, storage) = app_with(true);
+        storage
+            .set_admin_hash(&auth::hash_password("correct horse battery").unwrap(), 0)
+            .unwrap();
+        let (_, _, v) = send(&app, login_req("correct horse battery")).await;
+        let admin = v["token"].as_str().unwrap().to_string();
+        let call = |tok: &str, uri: &str, method: &str, body: serde_json::Value| {
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("authorization", format!("Bearer {tok}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        // out-of-range lifetimes are refused
+        for d in [0, 3651] {
+            let r = send(
+                &app,
+                call(
+                    &admin,
+                    "/api/v1/tokens",
+                    "POST",
+                    json!({ "name": "x", "scope": "read", "expires_days": d }),
+                ),
+            )
+            .await;
+            assert_eq!(r.0, StatusCode::BAD_REQUEST, "expires_days {d}");
+        }
+        // a token with a lifetime works and is listed with its end date
+        let (st, _, v) = send(
+            &app,
+            call(
+                &admin,
+                "/api/v1/tokens",
+                "POST",
+                json!({ "name": "phone", "scope": "read", "expires_days": 30 }),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let tok = v["token"].as_str().unwrap().to_string();
+        assert_eq!(
+            send(&app, call(&tok, "/api/v1/dns/stats", "GET", json!({}))).await.0,
+            StatusCode::OK
+        );
+        let (_, _, list) = send(&app, call(&admin, "/api/v1/tokens", "GET", json!({}))).await;
+        assert!(list.to_string().contains("expires_unix"));
+        // once the end date has passed the same token is refused
+        storage
+            .token_add("old", &auth::token_hash("aer_oldoldold"), "read", 1, Some(2))
+            .unwrap();
+        let r = send(&app, call("aer_oldoldold", "/api/v1/dns/stats", "GET", json!({}))).await;
+        assert_eq!(r.0, StatusCode::UNAUTHORIZED);
+        assert!(r.2.to_string().contains("expired"));
+    }
 }

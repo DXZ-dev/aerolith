@@ -1814,16 +1814,13 @@ pub(crate) async fn lookup(r: &Resolver, host: &str, t: hickory_proto::rr::Recor
     let Ok(name) = Name::from_ascii(format!("{host}.")) else {
         return vec![];
     };
-    let mut m = Message::new();
-    m.set_id(rand::random())
-        .set_message_type(MessageType::Query)
-        .set_op_code(OpCode::Query)
-        .set_recursion_desired(true)
-        .add_query(Query::query(name, t));
+    let mut m = Message::new(rand::random(), MessageType::Query, OpCode::Query);
+    m.metadata.recursion_desired = true;
+    m.add_query(Query::query(name, t));
     let (resp, _) = r.handle(&m).await;
-    resp.answers()
+    resp.answers
         .iter()
-        .filter_map(|rec| match rec.data() {
+        .filter_map(|rec| match rec.data {
             RData::A(a) => Some(IpAddr::V4(a.0)),
             RData::AAAA(a) => Some(IpAddr::V6(a.0)),
             _ => None,

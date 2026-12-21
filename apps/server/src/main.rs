@@ -113,6 +113,9 @@ fn read_password() -> Result<String> {
     }
 }
 
+/// Exit status for problems only an administrator can fix (see `RestartPreventExitStatus` in the unit).
+const EXIT_CONFIG: i32 = 78;
+
 fn set_admin_password(cfg: &Config) -> Result<()> {
     let password = read_password()?;
     let phc = shared_api::auth::hash_password(&password).map_err(anyhow::Error::msg)?;
@@ -202,7 +205,15 @@ async fn main() -> Result<()> {
         tracing::warn!("api.require_auth = false: the web interface and API are usable without logging in");
     }
 
-    let storage = Storage::open(&cfg.storage.data_dir.join("aerolith.db")).context("opening database")?;
+    let storage = match Storage::open(&cfg.storage.data_dir.join("aerolith.db")) {
+        Ok(s) => s,
+        Err(e) => {
+            // A damaged or newer database needs a person, not a restart loop: 78 (configuration error)
+            // is listed in the unit as "do not restart".
+            eprintln!("aerolithd: cannot use the database: {e}");
+            std::process::exit(EXIT_CONFIG);
+        }
+    };
     let resolver = Arc::new(Resolver::new(&cfg, control::build_filter(&cfg)));
     let dns = match DnsServer::start(resolver.clone(), &cfg.dns.listen).await {
         Ok(d) => d,

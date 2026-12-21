@@ -13,6 +13,8 @@ ExecStart=/opt/aerolith/bin/aerolithd --config /etc/aerolith/aerolith.toml
 Restart=on-failure
 # Exit status 75: the web interface changed the listen address and asked to be started again.
 RestartForceExitStatus=75
+# Exit status 78: the database is damaged or from a newer version. Restarting cannot fix that, so do not loop.
+RestartPreventExitStatus=78
 RestartSec=3
 TimeoutStopSec=15
 

@@ -256,6 +256,9 @@ pub async fn tokens_list(State(s): State<AppState>) -> Response {
 pub struct NewToken {
     name: String,
     scope: String,
+    /// Days until the token stops working (1 to 3650). Omitted: it does not expire.
+    #[serde(default)]
+    expires_days: Option<u32>,
 }
 
 pub async fn token_create(State(s): State<AppState>, headers: HeaderMap, Json(b): Json<NewToken>) -> Response {
@@ -266,6 +269,9 @@ pub async fn token_create(State(s): State<AppState>, headers: HeaderMap, Json(b)
     if name.is_empty() || !matches!(b.scope.as_str(), "read" | "admin") {
         return e(StatusCode::BAD_REQUEST, "give the token a name and a scope (read or admin)");
     }
+    if b.expires_days.is_some_and(|d| !(1..=3650).contains(&d)) {
+        return e(StatusCode::BAD_REQUEST, "expires_days must be between 1 and 3650");
+    }
     if s.storage.token_list().map(|t| t.len()).unwrap_or(0) >= 20 {
         return e(StatusCode::BAD_REQUEST, "at most 20 tokens");
     }
@@ -273,10 +279,9 @@ pub async fn token_create(State(s): State<AppState>, headers: HeaderMap, Json(b)
         "aer_{}",
         rand::random::<[u8; 32]>().iter().map(|x| format!("{x:02x}")).collect::<String>()
     );
-    match s
-        .storage
-        .token_add(&name, &auth::token_hash(&token), &b.scope, aerolith_core::journal::now_unix())
-    {
+    let now = aerolith_core::journal::now_unix();
+    let expires = b.expires_days.map(|d| now + i64::from(d) * 86_400);
+    match s.storage.token_add(&name, &auth::token_hash(&token), &b.scope, now, expires) {
         Ok(id) => {
             journal(&s, "create_api_token", "created in the web interface");
             Json(json!({ "id": id, "token": token, "note": "Copy it now: it is not shown again." })).into_response()
