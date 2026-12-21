@@ -1976,5 +1976,23 @@ render(true);
   btn.addEventListener("click", () => set(!document.body.classList.contains("menu-open")));
   window.addEventListener("hashchange", () => set(false));
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") set(false); });
-  document.addEventListener("click", (e) => { if (document.body.classList.contains("menu-open") && !e.target.closest(".side, .menu-btn")) set(false); });
+  document.addEventListener("click", (e) => { if (document.body.classList.contains("menu-open") && !e.target.closest(".side, .menu-btn, .tabbar")) set(false); });
+})();
+
+// Phone tab bar: the main screens one tap away, and "More" opens the full menu drawer.
+(() => {
+  const bar = document.getElementById("tabbar");
+  if (!bar) return;
+  const tabs = [["overview", "Overview"], ["devices", "Devices"], ["protection", "Protection"], ["doctor", "Doctor"]];
+  const mark = () => {
+    const cur = location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "overview";
+    for (const a of bar.querySelectorAll("a")) a.removeAttribute("aria-current");
+    for (const a of bar.querySelectorAll("a")) if (a.dataset.id === cur) a.setAttribute("aria-current", "page");
+  };
+  for (const [id, label] of tabs) bar.append(h("a", { href: "#" + id, "data-id": id }, svg(id), h("span", {}, label)));
+  const more = h("button", { type: "button", class: "tab-more", "aria-label": "Menu" }, svg("settings"), h("span", {}, "More"));
+  more.addEventListener("click", () => document.getElementById("menu-btn").click());
+  bar.append(more);
+  window.addEventListener("hashchange", mark);
+  mark();
 })();

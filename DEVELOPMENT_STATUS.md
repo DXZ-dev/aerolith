@@ -18,6 +18,9 @@ admin token pauses a group without a browser Origin). **Not verified:** a real H
 Still open: per-device traffic bytes (needs router accounting on real hardware), publicly trusted certificate for Android/iPhone DoT
 (needs a domain the owner controls), UniFi/other router brands, router UI E2E for OpenWrt/SNMP kinds.
 
+## 2026-12-20 (0.1.12)
+Phone tab bar (Overview, Devices, Protection, Doctor, More) so the panel on a phone does not depend on finding the menu button. Verified in a 375 px viewport against a temporary local instance: each tab navigates and is highlighted, More opens and closes the drawer, hidden on desktop. **Not verified:** on a physical phone or inside the Android app, Spanish labels on screen.
+
 ## 2026-12-20 (0.1.11)
 Settings has a "Phone app (Android)" card: the server fetches the newest `android-v*` APK from the configured GitHub repository, verifies it against the published SHA256SUMS and serves it (`/api/v1/app/android`, `/api/v1/app/android/apk`). Verified: unit tests (checksum lookup, release selection); a local temporary instance fetched the real published APK from GitHub and served exactly the same bytes (SHA-256 matches the release); the card renders in the panel. **Not verified:** the mismatch/offline paths against a live server, installing the APK downloaded from the panel on a phone.
 
