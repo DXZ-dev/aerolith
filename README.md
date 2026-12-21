@@ -42,6 +42,8 @@ Read the script first if you prefer: [installers/linux/install.sh](installers/li
 ## Phone app
 An Android app opens the whole panel on your phone, trusts only the certificate you approve, and can notify you about new devices and a server that stops answering. See [docs/ANDROID.md](docs/ANDROID.md).
 
+**Download:** [aerolith-android-0.1.0.apk](https://github.com/DXZ-dev/aerolith/releases/download/android-v0.1.0/aerolith-android-0.1.0.apk) (Android 10+, server 0.1.10 or newer). Checksum: [SHA256SUMS-android](https://github.com/DXZ-dev/aerolith/releases/download/android-v0.1.0/SHA256SUMS-android). All Android releases: [releases tagged `android-v*`](https://github.com/DXZ-dev/aerolith/releases?q=android).
+
 ## What it does
 - **Blocks ads, trackers and malware** for the whole network with community blocklists, your own rules (domains, wildcards, regex, exceptions), per-device limits by category and by schedule, and safe search.
 - **Fast, resilient DNS**: cache with prefetch, automatic choice of the fastest resolvers (re-measured every few minutes), failover, encrypted upstreams (DoT/DoH), and DoT/DoH for your own devices.
