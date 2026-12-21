@@ -1844,6 +1844,7 @@ mod groups;
 mod internet;
 mod local;
 mod metrics;
+mod mobile;
 mod protect;
 mod qlog;
 mod quarantine;
@@ -2063,6 +2064,7 @@ pub fn routes(ctl: Ctl, app: shared_api::AppState) -> Router {
         .route("/api/v1/updates", get(|State(c): State<Ctl>| async move { Json(crate::insight::check_updates(&c).await) }))
         .merge(qlog::routes())
         .merge(local::routes())
+        .merge(mobile::routes())
         .merge(backup::routes())
         .merge(games::routes())
         .merge(alerts::routes())

@@ -3,6 +3,10 @@ Format: Keep a Changelog. Versioning: SemVer.
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-20
+### Added
+- Settings now has a "Phone app (Android)" card. The server finds the newest `android-v*` release of the configured repository, downloads the APK, checks it against the release's SHA-256 list and serves it at `/api/v1/app/android/apk`, so a phone can install it from the panel. If there is no release, no checksum, or the checksum does not match, nothing is served and the card says why.
+
 ## [0.1.10] - 2026-12-20
 ### Added
 - AEROLITH for Android (apps/android, docs/ANDROID.md): opens the full panel on the phone, pins the server certificate you trust, saves downloads, and sends optional notifications (new device, devices waiting for approval, server not answering) from a read-only token.

@@ -28,6 +28,7 @@ parking_lot.workspace = true
 hickory-proto.workspace = true
 rand = "0.9"
 argon2 = "0.5"
+sha2 = "0.10"
 chacha20poly1305 = "0.10"
 if-addrs = "0.13"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }

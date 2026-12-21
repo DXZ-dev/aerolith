@@ -410,3 +410,8 @@ a.btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 }
 @media (max-width: 860px) and (prefers-reduced-motion: reduce) { .side { transition: none; } }
 @media (max-width: 860px) { body.menu-open .side { padding-top: 76px; } }
+
+/* Download link styled like a button */
+a.btn { display: inline-block; background: linear-gradient(180deg, #4be0f5, #14b8d4); color: #04222b; border-radius: 12px; padding: 10px 16px; font: 600 13.5px/1.2 var(--font); text-decoration: none; box-shadow: 0 6px 18px rgba(34, 211, 238, .28), inset 0 1px 0 rgba(255, 255, 255, .55); }
+a.btn:hover { transform: translateY(-1px); }
+a.btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }

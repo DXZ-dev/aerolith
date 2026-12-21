@@ -9,7 +9,8 @@ any cloud, and the app has no accounts, analytics or ads.
 
 ## Install
 
-1. Download [`aerolith-android-0.1.0.apk`](https://github.com/DXZ-dev/aerolith/releases/download/android-v0.1.0/aerolith-android-0.1.0.apk) and [`SHA256SUMS-android`](https://github.com/DXZ-dev/aerolith/releases/download/android-v0.1.0/SHA256SUMS-android) directly, or pick another version on the
+0. *Easiest:* open **Settings → Phone app (Android)** in the panel (server 0.1.11 or newer) on the phone and tap Download.
+1. Or download [`aerolith-android-0.1.0.apk`](https://github.com/DXZ-dev/aerolith/releases/download/android-v0.1.0/aerolith-android-0.1.0.apk) and [`SHA256SUMS-android`](https://github.com/DXZ-dev/aerolith/releases/download/android-v0.1.0/SHA256SUMS-android) directly, or pick another version on the
    [Releases](https://github.com/DXZ-dev/aerolith/releases?q=android) page (releases named *AEROLITH Android*).
 2. Check it: `sha256sum -c SHA256SUMS-android` (Linux/macOS) or `Get-FileHash` (Windows).
 3. Open the file on the phone and allow "install unknown apps" for the app you opened it with.

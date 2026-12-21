@@ -676,6 +676,7 @@ const SCREENS = {
       h("div", { class: "section" }, await syncPanel().catch((e) => card("Two servers, same rules", null, h("p", { class: "err" }, e.message)))),
       h("div", { class: "section" }, await accountPanel().catch((e) => card("Account and security", null, h("p", { class: "err" }, e.message)))),
       h("div", { class: "section" }, await encryptedPanel().catch((e) => card("Encrypted DNS for your devices", null, h("p", { class: "err" }, e.message)))),
+      h("div", { class: "section" }, await phoneAppPanel().catch((e) => card("Phone app (Android)", null, h("p", { class: "err" }, e.message)))),
       h("div", { class: "section" }, card("Backup", "Export and import your settings", backupPanel())),
       h("div", { class: "section" }, await dbBackupsPanel().catch((e) => card("Backups of the database", null, h("p", { class: "err" }, e.message)))),
       h("p", { class: "note" }, `Settings made here are stored in ${st.settings_file} on top of the configuration file. Delete that file and restart the service to go back to the file's values.`),
@@ -1551,6 +1552,19 @@ async function accountPanel() {
     h("h3", {}, "Two-step login"), tfBox,
     h("h3", {}, "Read-only login"), vwBox,
     h("h3", {}, "API tokens"), h("p", { class: "small" }, "For scripts, Home Assistant or monitoring. Send it as “Authorization: Bearer …”. Read-only tokens can only look."), tokBox, msg);
+}
+
+async function phoneAppPanel() {
+  const a = await api("/app/android");
+  if (!a.available) {
+    return card("Phone app (Android)", "Manage the network from your phone", h("p", { class: a.error ? "err" : "note" }, a.error || a.message));
+  }
+  const kb = a.size ? ` (${(a.size / 1024).toFixed(0)} KB)` : "";
+  return card("Phone app (Android)", "Manage the network from your phone",
+    h("p", {}, `AEROLITH for Android ${a.version}${kb}. Open this page on the phone and tap Download, then allow installing from this browser. Needs Android 10 or newer and this server on ${a.server_version} or newer.`),
+    h("p", {}, h("a", { class: "btn", href: "/api/v1/app/android/apk", download: a.file }, "Download the app")),
+    a.sha256 ? h("p", { class: "note" }, "SHA-256: ", h("code", {}, a.sha256)) : h("p", { class: "note" }, "The release has no checksum for this file."),
+    h("p", { class: "note" }, "The server downloads the app from the project's GitHub release, checks it against the published SHA-256 and only then serves it. Steps to connect it: docs/ANDROID.md."));
 }
 
 async function dbBackupsPanel() {

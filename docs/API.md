@@ -36,6 +36,7 @@ measured are `null`, never invented. Every change made through the API is record
 | POST | `/diagnostics` | Layer-by-layer connectivity test |
 | GET | `/routing`, `/wans`, `/gateway` | Routes, per-connection probes, gateway-mode readiness (read-only) |
 | GET | `/server`, `/updates` | Host status; release check |
+| GET | `/app/android`, `/app/android/apk` | Newest published Android app (version, size, SHA-256); the checksum-verified APK itself |
 | GET | `/journal` | Change journal |
 | GET/POST | `/export`, `/import` | Settings backup (JSON) |
 | GET | `/gateway/plan?iface=&mbps=` | Gateway-mode plan: steps, exact commands, blockers (read-only) |
